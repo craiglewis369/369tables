@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 
 const COOKIE_NAME = 'tables369_session';
+const IS_WINDOWS = process.platform === 'win32';
 
 function safeOrigin(o) {
   if (!o) return null;
@@ -46,7 +47,7 @@ class CookieJar {
     }
 
     const mode = st.mode & 0o777;
-    if (mode !== 0o600) {
+    if (!IS_WINDOWS && mode !== 0o600) {
       try {
         fs.chmodSync(this.filePath, 0o600);
         this.lastLoadWarning = `cookie file mode was ${mode.toString(8)}, repaired to 600`;
@@ -84,7 +85,7 @@ class CookieJar {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     try {
       const dst = fs.statSync(dir);
-      if (dst.isDirectory() && (dst.mode & 0o077) !== 0) fs.chmodSync(dir, 0o700);
+      if (!IS_WINDOWS && dst.isDirectory() && (dst.mode & 0o077) !== 0) fs.chmodSync(dir, 0o700);
     } catch (_) {}
 
     this.loaded = true;
@@ -104,11 +105,13 @@ class CookieJar {
       throw e;
     }
     fs.closeSync(fd);
-    fs.chmodSync(tmp, 0o600);
+    if (!IS_WINDOWS) fs.chmodSync(tmp, 0o600);
     fs.renameSync(tmp, this.filePath);
-    fs.chmodSync(this.filePath, 0o600);
-    const modeAfter = fs.statSync(this.filePath).mode & 0o777;
-    if (modeAfter !== 0o600) throw new Error(`cookie file mode after save is ${modeAfter.toString(8)}, expected 600`);
+    if (!IS_WINDOWS) {
+      fs.chmodSync(this.filePath, 0o600);
+      const modeAfter = fs.statSync(this.filePath).mode & 0o777;
+      if (modeAfter !== 0o600) throw new Error(`cookie file mode after save is ${modeAfter.toString(8)}, expected 600`);
+    }
   }
 
   applySetCookie(setCookieHeaders, responseOrigin) {
