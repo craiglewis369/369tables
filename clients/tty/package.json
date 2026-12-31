@@ -1,0 +1,22 @@
+{
+  "name": "369tables-tty-client",
+  "version": "0.1.0",
+  "description": "Zero-dependency 369 Tables TTY client (full-screen TUI + line mode + headless core)",
+  "type": "commonjs",
+  "bin": {
+    "369tables-tty": "tty.cjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/core-unit.test.cjs test/backgammon-unit.test.cjs test/tui-render.test.cjs",
+    "start": "node tty.cjs"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/craiglewis369/369tables.git"
+  },
+  "homepage": "https://369tables.app"
+}

@@ -1,0 +1,69 @@
+# 369 Tables TTY client
+
+A zero-dependency terminal client for
+[369 Tables](https://369tables.app). Full-screen TUI plus a line
+mode, with lobby, Backgammon, Chess, players list, and direct
+messages.
+
+This is a functioning prototype (v0.1.0).
+
+## Requirements
+
+- Node.js 20 or newer. No packages to install, no build step.
+
+## Run
+
+```bash
+git clone https://github.com/craiglewis369/369tables.git
+cd 369tables/clients/tty
+node tty.cjs
+```
+
+The client defaults to `https://369tables.app`. On boot it only
+restores a saved session cookie if one exists; nothing is contacted
+until you submit the login form. Log in with your existing
+369 Tables account.
+
+Options:
+
+```bash
+node tty.cjs --help        # all options, no network
+node tty.cjs --line        # line mode instead of full-screen TUI
+node tty.cjs --ascii       # ASCII-only rendering
+node tty.cjs --server https://369tables.app
+node tty.cjs --config-dir ~/.config/369tables-tty
+```
+
+Non-loopback servers must be HTTPS. A local development server can
+be used over loopback HTTP, e.g. `--server http://127.0.0.1:3701`.
+
+## Keys
+
+- `?` or `F1` — help
+- `p` — players
+- `d` or `m` — direct messages
+- `b` — Backgammon practice
+- `c` — Chess
+- `t` — theme
+- `F2` — log out (revokes the session)
+- `F3` or `Ctrl+C` — quit, keeping the session for next run
+- `q` — quit on non-input screens (types `q` in login fields)
+
+In DM compose, `Esc` cancels composing and keeps your draft; a
+second `Esc` navigates back. Messages are limited to 4000
+characters, and drafts are kept if a send is refused.
+
+Note: quitting keeps your server session alive for the next run.
+Accounts are capped at 8 sessions; use `F2` to revoke one.
+
+## Tests
+
+```bash
+npm test
+```
+
+Unit tests only; they run offline.
+
+## License
+
+MIT — see the repository [LICENSE](../../LICENSE).
