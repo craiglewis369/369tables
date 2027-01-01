@@ -6,11 +6,11 @@ const { LobbyClient, normalizeBank, normalizeWaitingTable, activeGamesFromNotifi
 const {
   SocialClient, makeDmRequestId, normalizeDmText, filterWithdrawn, findPersonByQuery,
 } = require('../social-core.cjs');
-const { BackgammonClient, makeRequestId } = require('../backgammon-core.cjs');
+const { BackgammonClient, makeRequestId, cubeState, buildBackgammonCreateBody } = require('../backgammon-core.cjs');
 const { ChessClient, parseCoordinateMove, normalizeTableChatText } = require('../chess-core.cjs');
 const { formatLoginError, fmtDateTime } = require('./format.cjs');
 
-const LOCAL_DEV_ORIGIN = 'http://127.0.0.1:3701';
+const STAGING_ORIGIN = 'http://127.0.0.1:3701';
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 
 function isLoopbackHostname(h) {
@@ -91,7 +91,7 @@ function makeTableChat(transport, getGameId, basePathFn) {
   return { getChat, sendChat, getSnapshot: () => ({ ...last, messages: last.messages.slice() }) };
 }
 
-class LocalDevLobbyFacade {
+class StagingLobbyFacade {
   constructor(backend) {
     this.backend = backend;
     this.client = new LobbyClient({ baseUrl: backend.baseUrl, core: backend.core, reconnect: false });
@@ -214,7 +214,7 @@ class RestLobbyFacade {
   async close() { this._listeners.clear(); }
 }
 
-class LocalDevSocialFacade {
+class StagingSocialFacade {
   constructor(backend) {
     this.backend = backend;
     this.client = new SocialClient({ baseUrl: backend.baseUrl, core: backend.core, reconnect: false });
@@ -551,20 +551,40 @@ function makeRestGameHandle(kind, backend) {
       return { ok: r.ok, game: store.game, error: r.error, message: r.message, status: r.status };
     },
 
-    async createPracticeVsBot(opts = {}) {
-      const body = { requestId: makeRequestId(), mode: 'practice', bot: true, buyIn: 0, freePlay: true, confirmBuyIn: 0, turnLimit: 0 };
+    async _bgCreate(bodyOpts) {
+      const built = buildBackgammonCreateBody(bodyOpts, makeRequestId(), bodyOpts.callerLabel || 'create');
+      if (!built.ok) return { ...built, local: true, status: 0 };
+      const body = built.body;
       let res;
       try {
         res = await transport.post('/api/369tables/backgammon', body, { unbound: true, timeoutMs: 20000 });
       } catch (e) {
-        return { ok: false, error: 'network_error_on_create', message: String((e && e.message) || e) };
+        return { ok: false, error: 'network_error_on_create', message: String((e && e.message) || e), requestId: built.requestId };
       }
       const j = res.json();
-      if (res.status !== 200 || !j || !j.ok || !j.game) return { ok: false, status: res.status, error: (j && j.error) || 'create_failed', message: j && j.message };
+      if (res.status !== 200 || !j || !j.ok || !j.game) {
+        return { ok: false, status: res.status, error: (j && j.error) || 'create_failed', message: (j && j.message) || null, requestId: built.requestId };
+      }
       handle.gameId = j.game.id;
       store.game = j.game;
       store.version = Number(j.game.version);
-      return { ok: true, gameId: handle.gameId, game: j.game, buyIn: j.game.buyIn };
+      emit({ game: store.game, version: store.version, source: 'create' });
+      return { ok: true, gameId: handle.gameId, game: j.game, buyIn: j.game.buyIn, mode: j.game.mode, freePlay: j.game.freePlay, cubeRules: j.game.cubeRules || null, requestId: built.requestId, bodySent: body };
+    },
+
+    async createPracticeVsBot(opts = {}) {
+      if (!isBg) return { ok: false, error: 'wrong_game_kind' };
+      return this._bgCreate({ ...opts, mode: 'practice', bot: true, freePlay: true, lockZeroBuyIn: true, callerLabel: 'createPracticeVsBot' });
+    },
+
+    async create(opts = {}) {
+      if (!isBg) return { ok: false, error: 'wrong_game_kind' };
+      return this._bgCreate({ ...opts, callerLabel: 'create' });
+    },
+
+    async createPractice(opts = {}) {
+      if (!isBg) return { ok: false, error: 'wrong_game_kind' };
+      return this._bgCreate({ ...opts, mode: 'practice', bot: opts.bot === true, freePlay: true, callerLabel: 'createPractice' });
     },
 
     async createStandardVsBot(opts = {}) {
@@ -631,6 +651,41 @@ function makeRestGameHandle(kind, backend) {
       return r;
     },
 
+    async double(opts = {}) {
+      if (!isBg) return { ok: false, error: 'wrong_game_kind' };
+      return this._bgCubePost('/double', opts);
+    },
+    async acceptDouble(opts = {}) {
+      if (!isBg) return { ok: false, error: 'wrong_game_kind' };
+      return this._bgCubePost('/accept', opts);
+    },
+    async declineDouble(opts = {}) {
+      if (!isBg) return { ok: false, error: 'wrong_game_kind' };
+      return this._bgCubePost('/decline', opts);
+    },
+    async cubeRespond(action, opts = {}) {
+      if (!isBg) return { ok: false, error: 'wrong_game_kind' };
+      if (action !== 'accept' && action !== 'decline') return { ok: false, error: 'invalid_cube_action', local: true, status: 0 };
+      return this._bgCubePost('/' + action, opts);
+    },
+
+    async _bgCubePost(sub, opts = {}) {
+      if (!handle.gameId) return { ok: false, error: 'no_game_id', local: true };
+      if (opts.refresh !== false) { try { await fetchGame(handle.gameId); } catch (_) {} }
+      const cur = store.game || {};
+      if (sub === '/double' && cur.cubeRules && (opts.quote === undefined || opts.quote === null || opts.quote === '')) {
+        return { ok: false, error: 'quote_required', local: true, status: 0, game: cur, message: 'Pass quote: cubePreview.key after explicit preview confirmation.' };
+      }
+      const body = { version: opts.version !== undefined ? opts.version : cur.version, requestId: opts.requestId || makeRequestId() };
+      if (opts.quote !== undefined) body.quote = opts.quote;
+      const r = await postActionRaw(sub, body);
+      if (!r.ok && r.status === 409) {
+        try { await fetchGame(handle.gameId); } catch (_) {}
+        return { ...r, game: store.game, refreshedAfter409: true, cube: cubeState(store.game) };
+      }
+      return { ...r, cube: cubeState(r.game || store.game) };
+    },
+
     async moveFirst(opts = {}) {
       if (isBg) return this.move({}, opts);
       const view = store.game;
@@ -639,15 +694,47 @@ function makeRestGameHandle(kind, backend) {
       return this.move({ from: first.from, to: first.to, promotion: first.promotion || '' }, opts);
     },
 
-    async join(gameId = handle.gameId) {
-      if (gameId) handle.gameId = gameId;
+    async join(gameIdOrOpts = handle.gameId, maybeOpts = {}) {
+      if (!isBg) {
+        const gid = (typeof gameIdOrOpts === 'string' && gameIdOrOpts) || handle.gameId;
+        if (gid) handle.gameId = gid;
+        const fresh = await fetchGame(handle.gameId);
+        if (!fresh.ok) return fresh;
+        return postActionRaw('/action', { type: 'join', version: fresh.game.version });
+      }
+      const opts = (gameIdOrOpts && typeof gameIdOrOpts === 'object') ? gameIdOrOpts : (maybeOpts || {});
+      const gid = (typeof gameIdOrOpts === 'string' && gameIdOrOpts) || opts.gameId || handle.gameId;
+      if (gid) handle.gameId = gid;
       const fresh = await fetchGame(handle.gameId);
       if (!fresh.ok) return fresh;
-      return postActionRaw('/action', { type: 'join', version: fresh.game.version });
+      const g = fresh.game;
+      const body = {
+        version: opts.version !== undefined ? opts.version : g.version,
+        confirmBuyIn: opts.confirmBuyIn !== undefined ? opts.confirmBuyIn : (g.freePlay ? 0 : g.buyIn),
+        confirmCrapsStake: opts.confirmCrapsStake !== undefined ? opts.confirmCrapsStake : (g.craps && Number.isInteger(g.craps.stake) ? g.craps.stake : 0),
+      };
+      if (opts.confirmCube !== undefined) body.confirmCube = opts.confirmCube;
+      else if (g.cubeRules !== undefined && g.cubeRules !== null) body.confirmCube = g.cubeRules;
+      const r = await postActionRaw('/join', body);
+      if (!r.ok && r.status === 409) {
+        try { await fetchGame(handle.gameId); } catch (_) {}
+        return { ...r, game: store.game, refreshedAfter409: true };
+      }
+      return r;
     },
 
-    async resign() { return postActionRaw('/action', { type: 'resign', version: store.game && store.game.version }); },
-    async cancel() { return postActionRaw('/action', { type: 'cancel', version: store.game && store.game.version }); },
+    async resign(opts = {}) {
+      if (!isBg) return postActionRaw('/action', { type: 'resign', version: store.game && store.game.version });
+      const r = await postActionRaw('/resign', { version: opts.version !== undefined ? opts.version : (store.game && store.game.version) });
+      if (!r.ok && r.status === 409) { await fetchGame(handle.gameId).catch(() => {}); return { ...r, game: store.game }; }
+      return r;
+    },
+    async cancel(opts = {}) {
+      if (!isBg) return postActionRaw('/action', { type: 'cancel', version: store.game && store.game.version });
+      const r = await postActionRaw('/cancel', { version: opts.version !== undefined ? opts.version : (store.game && store.game.version) });
+      if (!r.ok && r.status === 409) { await fetchGame(handle.gameId).catch(() => {}); return { ...r, game: store.game }; }
+      return r;
+    },
     getChat: (opts) => chat.getChat(opts),
     sendChat: (text, opts) => chat.sendChat(text, opts),
     getChatSnapshot: () => chat.getSnapshot(),
@@ -657,7 +744,7 @@ function makeRestGameHandle(kind, backend) {
   return handle;
 }
 
-function makeLocalDevGameHandle(kind, backend, client) {
+function makeStagingGameHandle(kind, backend, client) {
   const isBg = kind === 'backgammon';
   const basePath = isBg ? bgBasePath : chessBasePath;
   const chat = makeTableChat(backend.transport, () => client.gameId, basePath);
@@ -682,16 +769,23 @@ function makeLocalDevGameHandle(kind, backend, client) {
     async load(gameId, opts = {}) {
       const gid = gameId || client.gameId;
       if (!gid) return { ok: false, error: 'game_id_required' };
-      if (opts.connectPush !== false) {
+      const wantPush = opts.connectPush !== undefined ? Boolean(opts.connectPush) : handle.defaultConnectPush !== false;
+      if (wantPush) {
         try {
           if (!client.push || !['open', 'ready'].includes(client.push.state)) {
             await client.connectPush({ waitReady: true, timeoutMs: opts.pushTimeoutMs || 8000 });
           }
         } catch (_) {}
+        try {
+          await client.bind(gid, { focus: true, waitForPushMs: 1500 });
+        } catch (_) {}
+      } else {
+
+        client.gameId = gid;
+        if (client.store && client.store.gameId !== gid) {
+          try { client._resetStoreForNewGame(gid); } catch (_) {}
+        }
       }
-      try {
-        await client.bind(gid, { focus: true, waitForPushMs: 1500 });
-      } catch (_) {}
       try {
         const g = await client.getState({ gameId: gid, forceUnbound: !client.isBound() });
         return { ok: Boolean(g), game: client.store.game || g, error: null };
@@ -700,15 +794,45 @@ function makeLocalDevGameHandle(kind, backend, client) {
       }
     },
 
-    async createPracticeVsBot(opts = {}) {
-      if (!isBg) return { ok: false, error: 'wrong_game_kind' };
+    async _ensurePushForCreate(opts = {}) {
+      if (opts.connectPush === false) return;
       try {
         if (!client.push || !['open', 'ready'].includes(client.push.state)) {
           try { await client.connectPush({ waitReady: true, timeoutMs: opts.pushTimeoutMs || 8000 }); } catch (_) {}
         }
       } catch (_) {}
+    },
+
+    async createPracticeVsBot(opts = {}) {
+      if (!isBg) return { ok: false, error: 'wrong_game_kind' };
+      await this._ensurePushForCreate(opts);
       try {
-        const r = await client.createPracticeVsBot({ waitForPushMs: 1500, ...opts });
+        const bindOpt = opts.connectPush === false ? false : opts.bind;
+        const r = await client.createPracticeVsBot({ waitForPushMs: 1500, ...opts, bind: bindOpt });
+        return { ...r, game: r.game || (client.store && client.store.game) || r.createdGame || null };
+      } catch (e) {
+        return { ok: false, error: 'create_exception', message: String((e && e.message) || e) };
+      }
+    },
+
+    async create(opts = {}) {
+      if (!isBg) return { ok: false, error: 'wrong_game_kind' };
+      await this._ensurePushForCreate(opts);
+      try {
+        const bindOpt = opts.connectPush === false ? false : opts.bind;
+        const r = await client.create({ ...opts, bind: bindOpt });
+        return { ...r, game: r.game || (client.store && client.store.game) || r.createdGame || null };
+      } catch (e) {
+        return { ok: false, error: 'create_exception', message: String((e && e.message) || e) };
+      }
+    },
+
+    async createPractice(opts = {}) {
+      if (!isBg) return { ok: false, error: 'wrong_game_kind' };
+      await this._ensurePushForCreate(opts);
+      try {
+        const bindOpt = opts.connectPush === false ? false : opts.bind;
+        const r = await client.createPractice({ ...opts, bind: bindOpt });
         return { ...r, game: r.game || (client.store && client.store.game) || r.createdGame || null };
       } catch (e) {
         return { ok: false, error: 'create_exception', message: String((e && e.message) || e) };
@@ -757,6 +881,27 @@ function makeLocalDevGameHandle(kind, backend, client) {
       }
     },
 
+    async double(opts = {}) {
+      if (!isBg) return { ok: false, error: 'wrong_game_kind' };
+      try { const r = await client.double(opts); return { ...r, game: r.game || client.store.game, error: r.ok ? null : r.error }; }
+      catch (e) { return { ok: false, error: 'double_exception', message: String((e && e.message) || e), game: client.store.game || null }; }
+    },
+    async acceptDouble(opts = {}) {
+      if (!isBg) return { ok: false, error: 'wrong_game_kind' };
+      try { const r = await client.acceptDouble(opts); return { ...r, game: r.game || client.store.game, error: r.ok ? null : r.error }; }
+      catch (e) { return { ok: false, error: 'accept_exception', message: String((e && e.message) || e), game: client.store.game || null }; }
+    },
+    async declineDouble(opts = {}) {
+      if (!isBg) return { ok: false, error: 'wrong_game_kind' };
+      try { const r = await client.declineDouble(opts); return { ...r, game: r.game || client.store.game, error: r.ok ? null : r.error }; }
+      catch (e) { return { ok: false, error: 'decline_exception', message: String((e && e.message) || e), game: client.store.game || null }; }
+    },
+    async cubeRespond(action, opts = {}) {
+      if (!isBg) return { ok: false, error: 'wrong_game_kind' };
+      try { const r = await client.cubeRespond(action, opts); return { ...r, game: r.game || client.store.game, error: r.ok ? null : r.error }; }
+      catch (e) { return { ok: false, error: 'cube_action_exception', message: String((e && e.message) || e), game: client.store.game || null }; }
+    },
+
     async moveFirst(opts = {}) {
       try {
         const r = isBg ? await client.moveFirst(opts) : await client.moveFirst(opts);
@@ -766,9 +911,10 @@ function makeLocalDevGameHandle(kind, backend, client) {
       }
     },
 
-    async join(gameId = client.gameId) {
+    async join(gameIdOrOpts = client.gameId, maybeOpts = {}) {
       try {
-        const r = await client.join(gameId || {});
+        const opts = (gameIdOrOpts && typeof gameIdOrOpts === 'object') ? gameIdOrOpts : { ...(maybeOpts || {}), gameId: gameIdOrOpts };
+        const r = isBg ? await client.join(opts) : await client.join(opts.gameId || client.gameId || {});
         return { ...r, game: r.game || (client.store && client.store.game), error: r.ok ? null : r.error };
       } catch (e) {
         return { ok: false, error: 'join_exception', message: String((e && e.message) || e) };
@@ -827,7 +973,7 @@ function createBackend(opts = {}) {
   const transport = core.transport;
   const session = core.session;
   const jar = core.jar;
-  const isLocalDev = origin === LOCAL_DEV_ORIGIN;
+  const isStaging = origin === STAGING_ORIGIN;
   let lobbyFacade = null;
   let socialFacade = null;
   let openGames = new Set();
@@ -837,7 +983,7 @@ function createBackend(opts = {}) {
   const backend = {
     baseUrl: origin,
     origin,
-    isLocalDev,
+    isStaging,
     isLoopback: loopback,
     configDir: opts.configDir ? require('path').resolve(opts.configDir) : null,
     cookieFile,
@@ -925,18 +1071,18 @@ function createBackend(opts = {}) {
     },
 
     getLobby() {
-      if (!lobbyFacade) lobbyFacade = isLocalDev ? new LocalDevLobbyFacade(backend) : new RestLobbyFacade(backend);
+      if (!lobbyFacade) lobbyFacade = isStaging ? new StagingLobbyFacade(backend) : new RestLobbyFacade(backend);
       return lobbyFacade;
     },
 
     getSocial() {
-      if (!socialFacade) socialFacade = isLocalDev ? new LocalDevSocialFacade(backend) : new RestSocialFacade(backend);
+      if (!socialFacade) socialFacade = isStaging ? new StagingSocialFacade(backend) : new RestSocialFacade(backend);
       return socialFacade;
     },
 
     openBackgammon({ connectPush = true } = {}) {
-      const h = isLocalDev
-        ? makeLocalDevGameHandle('backgammon', backend, new BackgammonClient({ baseUrl: LOCAL_DEV_ORIGIN, core: core, reconnect: false }))
+      const h = isStaging
+        ? makeStagingGameHandle('backgammon', backend, new BackgammonClient({ baseUrl: STAGING_ORIGIN, core: core, reconnect: false }))
         : makeRestGameHandle('backgammon', backend);
       h.defaultConnectPush = connectPush;
       openGames.add(h);
@@ -949,8 +1095,8 @@ function createBackend(opts = {}) {
     },
 
     openChess({ connectPush = true } = {}) {
-      const h = isLocalDev
-        ? makeLocalDevGameHandle('chess', backend, new ChessClient({ baseUrl: LOCAL_DEV_ORIGIN, core: core, reconnect: false }))
+      const h = isStaging
+        ? makeStagingGameHandle('chess', backend, new ChessClient({ baseUrl: STAGING_ORIGIN, core: core, reconnect: false }))
         : makeRestGameHandle('chess', backend);
       h.defaultConnectPush = connectPush;
       openGames.add(h);
@@ -991,4 +1137,4 @@ function createBackend(opts = {}) {
   return backend;
 }
 
-module.exports = { createBackend, LOCAL_DEV_ORIGIN, isLoopbackHostname, formatChatError: (r) => (r && (r.message || r.error)) || 'error' };
+module.exports = { createBackend, STAGING_ORIGIN, isLoopbackHostname, formatChatError: (r) => (r && (r.message || r.error)) || 'error' };

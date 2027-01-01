@@ -1,8 +1,20 @@
 'use strict';
 
-const { cleanText, truncateVisible, padVisible, composeGrid, borderBox } = require('../ansi.cjs');
+const { cleanText, truncateVisible, padVisible, visibleWidth, composeGrid, borderBox } = require('../ansi.cjs');
 const {resolveRenderOpts, leftRight, hr, composeScreenGrid} = require('./common.cjs');
-const { formatBgMoveLabel, formatBgMoveLine, parseBgMoveInput } = require('../format.cjs');
+const { isBgBarFrom, isBgOffTo, formatBgMoveLabel, formatBgMoveLine, parseBgMoveInput } = require('../format.cjs');
+const { cubeState, cubeViewInfo, cubeDeadlineRemainingMs, formatCubeRatio, formatCubeRatios } = require('../../backgammon-core.cjs');
+
+function fmtSigned(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return 'n/a';
+  return v > 0 ? '+' + String(v) : String(v);
+}
+
+function fmtInt(n) {
+  const v = Number(n);
+  return Number.isFinite(v) ? String(v) : 'n/a';
+}
 
 function playersArr(g) {
   if (!g || !g.players) return [];
@@ -63,26 +75,646 @@ function diceLabel(g, ascii) {
   return d.map(x => `[${x}]`).join('');
 }
 
+function cubeOwnerText(g, c) {
+  const cs = c || cubeState(g || {});
+  if (cs.owner === null || cs.owner === undefined) return 'centered';
+  if (cs.ownerSeat === 0 || cs.ownerSeat === 1) {
+    const players = playersArr(g || {});
+    const nm = playerName(players[cs.ownerSeat], '');
+    return nm ? `seat ${cs.ownerSeat} (${nm})` : `seat ${cs.ownerSeat}`;
+  }
+  return String(cs.owner);
+}
+
+function cubeRulesSummary(g, ascii = true) {
+  const r = g && g.cubeRules;
+  if (!r || typeof r !== 'object') return '';
+  const x = ascii ? 'x' : '×';
+  return `cap ${r.limit}${x} first=${r.first} funds=${r.funds} timeout=${r.timeout}(${r.seconds}s) min=${r.minimum}${r.unit === 'percent' ? '%' : 'c'} pause=${r.pause}s`;
+}
+
+function cubeAnchorForState(g, state) {
+
+  if (g && g.clockServerNow !== undefined && g.clockServerNow !== null && state && Number.isFinite(state.cubeAnchorLocalMs)) {
+    return state.cubeAnchorLocalMs;
+  }
+  return null;
+}
+
+function cubeLineText(g, maxW = 60, ascii = true, state = null) {
+  const game = g || {};
+  if (game.cubeRules && typeof game.cubeRules === 'object') {
+    const nowMs = (state && Number.isFinite(state.cubeNowMs)) ? state.cubeNowMs : Date.now();
+    const info = cubeViewInfo(game, nowMs, cubeAnchorForState(game, state));
+    const ownerLabel = info.owner === null ? 'center' : `s${info.owner}`;
+    const parts = [];
+    if (game.status === 'waiting') {
+      parts.push(`rules ${cubeRulesSummary(game, ascii)}`);
+    } else {
+      const rArr = info.ratios || (info.event && info.event.ratios) || [1, 1];
+      const rTxt = (Array.isArray(rArr) && rArr[0] === rArr[1])
+        ? formatCubeRatio(rArr[0], ascii)
+        : `${rArr[0]}x/${rArr[1]}x`;
+      parts.push(`${ownerLabel} ${rTxt}`);
+      if (info.pendingOffer) {
+        parts.push(`offer:s${info.offeredBy !== null ? info.offeredBy : '?'}`);
+      } else {
+        parts.push('noOffer');
+      }
+    }
+    if (info.spectator) {
+
+      if (info.proposal) parts.push(`prop:${formatCubeRatios(info.proposal, ascii)}`);
+    } else if (info.account) {
+
+      parts.push(`Net:${fmtSigned(info.account.net)} Liab:${info.account.liability}`);
+    }
+
+    if (info.pendingOffer && info.remainingMs !== null && info.deadlineMs !== null) {
+      const secs = Math.max(0, Math.ceil(info.remainingMs / 1000));
+      parts.push(`${secs}s`);
+    }
+    if (state && state.cubeBanner && state.cubeBannerGameId && state.cubeBannerGameId === game.id) {
+      parts.push(state.cubeBanner);
+    }
+    let s = cleanText('Cube: ' + parts.join(' '));
+    if (ascii) s = s.replace(/[^\x20-\x7e]/g, '');
+    return truncateVisible(s, Math.max(8, Number(maxW) || 60));
+  }
+
+  const c = cubeState(game);
+  let s = `Cube: ${c.value} ${cubeOwnerText(game, c)}`;
+  if (c.pendingOffer) {
+    const ov = c.offer && Number(c.offer.value) > 0 ? c.offer.value : c.value * 2;
+    let by = c.offeredBySeat !== null && c.offeredBySeat !== undefined
+      ? `seat ${c.offeredBySeat}`
+      : (c.offeredBy !== null && c.offeredBy !== undefined ? String(c.offeredBy) : 'unknown');
+    if (c.offeredBySeat === 0 || c.offeredBySeat === 1) {
+      const players = playersArr(game || {});
+      const nm = playerName(players[c.offeredBySeat], '');
+      if (nm) by += ` ${nm}`;
+    }
+    s += ` | offer ${ov} by ${by}`;
+  } else {
+    s += ' | no offer';
+  }
+  s = cleanText(s);
+  if (ascii) s = s.replace(/[^\x20-\x7e]/g, '');
+  return truncateVisible(s, Math.max(8, Number(maxW) || 60));
+}
+
+function cubePreviewPanelLines(g, state = {}, ascii = true) {
+  const game = g || {};
+  const info = cubeViewInfo(game, Date.now(), cubeAnchorForState(game, state));
+  const p = info.preview;
+  const rAscii = (n) => formatCubeRatio(n, true);
+  if (info.spectator) {
+    return [
+      'Spectator view (public cubeProposal only)',
+      info.pendingOffer ? `Offer pending by seat ${info.offeredBy}` : 'No offer pending',
+      info.proposal ? `Public proposal: ${formatCubeRatios(info.proposal, true)}` : 'No public proposal',
+      'No quote/decision/account for spectators',
+      'Close preview: n or Esc',
+    ].map(s => ascii ? s.replace(/[^\x20-\x7e]/g, '') : s);
+  }
+  if (!game.cubeRules || !p) {
+    const why = game.doubleOffer != null
+      ? 'Offer already pending'
+      : game.status !== 'active'
+        ? `Table status ${game.status || '?'} (not active)`
+        : game.opening
+          ? 'Opening roll not finished'
+          : Array.isArray(game.dice) && game.dice.length
+            ? 'Dice already rolled this turn'
+            : (game.rollReview && Number(game.rollReview.until) > Date.now())
+              ? 'Roll review in progress'
+              : (game.seat !== game.turn ? 'Not your turn' : 'Rules eligibility not met (first/cap/attempts)');
+    return [
+      `No double preview now (v${game.version ?? '?'})`,
+      `Reason: ${why}`,
+      'No quote key from server — cannot send double.',
+      'Close preview: n or Esc',
+    ].map(s => ascii ? s.replace(/[^\x20-\x7e]/g, '') : s);
+  }
+  const rows = [];
+  const tag = p.forced ? 'FORCED PASS (ends game!)' : (p.partial ? 'PARTIAL RAISE preview' : 'Double preview');
+  rows.push(`${tag} [v${game.version ?? '?'}]`);
+  if (Array.isArray(p.add)) {
+    rows.push(`Add by payer s0=${fmtInt(p.add[0])} s1=${fmtInt(p.add[1])}`);
+  } else rows.push('Add: n/a');
+  rows.push(`You add ${fmtInt(p.youAdd)} | opp ${fmtInt(p.opponentAdd)}`);
+  if (Array.isArray(p.ratios)) {
+    rows.push(`Collect s0=${rAscii(p.ratios[0])} s1=${rAscii(p.ratios[1])}`);
+  } else rows.push('Collect ratios: n/a');
+  rows.push(`Pass (your net): ${fmtSigned(p.pass)}`);
+  rows.push(`Liab now ${fmtInt(p.liabilityNow)} -> ${fmtInt(p.liabilityAfter)}`);
+  rows.push(`Quote key: ${p.key || '(none)'}`);
+  if (p.forced) {
+    rows.push('Sends pass immediately on confirm!');
+  } else {
+    rows.push(game.freePlay ? 'Simulated chips (bank untouched)' : 'Each side pays its add on accept');
+  }
+  if (p.canOffer) {
+    rows.push('Confirm: y or Enter (sends quote)');
+    rows.push('Cancel: n or Esc (no offer sent)');
+  } else {
+    rows.push(`Blocked: ${p.blocked || 'no quote key'}`);
+    rows.push('Close: n or Esc (confirm disabled)');
+  }
+  return rows.map(s => ascii ? s.replace(/[^\x20-\x7e]/g, '') : s);
+}
+
+function cubeOfferPanelLines(g, state = {}, ascii = true) {
+  const game = g || {};
+  const info = cubeViewInfo(game, Date.now(), cubeAnchorForState(game, state));
+  const d = info.decision;
+  const rows = [];
+  const clean = s => ascii ? s.replace(/[^\x20-\x7e]/g, '') : s;
+  if (info.spectator) {
+    rows.push('Spectator view (public cube info only)');
+    rows.push(info.pendingOffer ? `Offer by seat ${info.offeredBy}` : 'No offer pending');
+    rows.push(info.proposal ? `Public proposal: ${formatCubeRatios(info.proposal, true)}` : `Ratios: ${formatCubeRatios(info.ratios, true)}`);
+    if (info.pendingOffer && info.remainingMs !== null) {
+      rows.push(`Deadline: ${Math.max(0, Math.ceil(info.remainingMs / 1000))}s (server resolves)`);
+    }
+    rows.push('No seat keys (spectator)');
+    return rows.map(clean);
+  }
+  const title = d && d.revised ? 'Revised cube quote' : `Cube offer by seat ${info.offeredBy !== null ? info.offeredBy : '?'}`;
+  rows.push(`${title} [v${game.version ?? '?'}]`);
+  if (d && Array.isArray(d.add)) rows.push(`Add by payer s0=${fmtInt(d.add[0])} s1=${fmtInt(d.add[1])}`);
+  if (d) {
+    rows.push(`You add ${fmtInt(d.youAdd)} | opp ${fmtInt(d.opponentAdd)}`);
+    if (Array.isArray(d.ratios)) rows.push(`Collect s0=${formatCubeRatio(d.ratios[0], true)} s1=${formatCubeRatio(d.ratios[1], true)}`);
+    rows.push(`Pass (your net): ${fmtSigned(d.pass)}`);
+    rows.push(`Liab now ${fmtInt(d.liabilityNow)} -> ${fmtInt(d.liabilityAfter)}`);
+  }
+  if (info.remainingMs !== null) {
+    rows.push(`Deadline: ${Math.max(0, Math.ceil(info.remainingMs / 1000))}s (server resolves expiry)`);
+  } else {
+    rows.push('Deadline: none (no countdown)');
+  }
+  if (info.canRespond && d) {
+    if (d.revised) {
+      rows.push(d.isOfferer ? 'a:Approve x:Withdraw (respond=true)' : 'a:Approve x:Decline (respond=true)');
+    } else {
+      rows.push('a:Accept x:Decline (respond=true)');
+    }
+  } else {
+    rows.push(d && d.revised
+      ? 'Keys disabled: cubeDecision.respond=false'
+      : (d && d.isOfferer ? 'Waiting for opponent (respond=false)' : 'Keys disabled (respond=false)'));
+  }
+  return rows.map(clean);
+}
+
+function cubeErrorStatus(verb, r) {
+  const code = (r && r.error) || (r && r.raw && r.raw.error) || 'error';
+  const srvMsg = r && r.raw && typeof r.raw.message === 'string'
+    ? r.raw.message
+    : (r && typeof r.message === 'string' && r.message !== code ? r.message : '');
+  return `${verb} failed: ${code}${srvMsg ? ' | ' + srvMsg : ''}`;
+}
+
 function checkerGlyph(seat, ascii) {
   if (seat === 0) return ascii ? 'O' : '●';
   return ascii ? 'X' : '○';
 }
 
+const BG_VIEW_MODES = Object.freeze(['checkers', 'values', 'counts']);
+const BG_BAR_W = 5;
+const BG_OFF_W = 5;
+
+function bgViewMode(state = {}) {
+  const st = state || {};
+  const raw = st.viewMode !== undefined && st.viewMode !== null ? st.viewMode
+    : (st.bgViewMode !== undefined && st.bgViewMode !== null ? st.bgViewMode : st.boardView);
+  if (typeof raw === 'number') return BG_VIEW_MODES[raw] || 'checkers';
+  const s = String(raw === undefined || raw === null ? '' : raw).trim().toLowerCase();
+  if (s === '1' || s === 'checkers' || s === 'checker') return 'checkers';
+  if (s === '2' || s === 'values' || s === 'value' || s === 'chip values' || s === 'chips') return 'values';
+  if (s === '3' || s === 'counts' || s === 'count') return 'counts';
+  return 'checkers';
+}
+
+function nextBgViewMode(cur) {
+  const m = BG_VIEW_MODES.includes(cur) ? cur : bgViewMode({ viewMode: cur });
+  const i = BG_VIEW_MODES.indexOf(m);
+  return BG_VIEW_MODES[(i + 1) % BG_VIEW_MODES.length];
+}
+
+function asciiClean(str, ascii) {
+  const s = cleanText(str === undefined || str === null ? '' : str);
+  return ascii ? s.replace(/[^\x20-\x7e]/g, '') : s;
+}
+
+function fitCell(str, w) {
+  const ww = Math.max(1, Math.floor(Number(w) || 1));
+  return padVisible(truncateVisible(String(str === undefined || str === null ? '' : str), ww), ww);
+}
+
 function slotFit(str, slotW) {
-  const s = String(str || '');
   const w = Math.max(1, slotW);
-  if (s.length >= w) return s.slice(0, w);
-  const pad = w - s.length;
+  const t = truncateVisible(String(str === undefined || str === null ? '' : str), w);
+  const tw = visibleWidth(t);
+  const pad = Math.max(0, w - tw);
   const left = Math.floor(pad / 2);
-  return ' '.repeat(left) + s + ' '.repeat(pad - left);
+  return ' '.repeat(left) + t + ' '.repeat(pad - left);
+}
+
+function numFromItem(item) {
+  if (item === null || item === undefined) return null;
+  if (typeof item === 'number') return Number.isFinite(item) ? item : null;
+  if (typeof item === 'string') {
+    const s = item.trim().replace(/^\$/, '').replace(/,/g, '');
+    const m = /^([0-9]+(?:\.[0-9]+)?)\s*([kKmM])?$/.exec(s);
+    if (!m) return null;
+    const base = Number(m[1]);
+    if (!Number.isFinite(base)) return null;
+    const mult = m[2] ? (m[2].toUpperCase() === 'M' ? 1e6 : 1e3) : 1;
+    return base * mult;
+  }
+  if (typeof item === 'object') {
+    for (const k of ['value', 'denomination', 'chipValue', 'amount', 'val']) {
+      if (item[k] !== undefined && item[k] !== null) {
+        const n = numFromItem(item[k]);
+        if (n !== null) return n;
+      }
+    }
+  }
+  return null;
+}
+
+function fmtChipVal(n) {
+  if (typeof n !== 'number' || !Number.isFinite(n)) return '';
+  if (n === 0) return '0';
+  const abs = Math.abs(n);
+  if (abs >= 1e6) {
+    const v = n / 1e6;
+    return (Number.isInteger(v) ? String(v) : v.toFixed(2).replace(/\.?0+$/, '')) + 'M';
+  }
+  if (abs >= 1000) {
+    const v = n / 1000;
+    return (Number.isInteger(v) ? String(v) : v.toFixed(1).replace(/\.0$/, '')) + 'K';
+  }
+  return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(2)));
+}
+
+function fmtTotalVal(n) {
+  if (typeof n !== 'number' || !Number.isFinite(n)) return '';
+  if (Number.isInteger(n) && Math.abs(n) < 1e6) return String(n);
+  return fmtChipVal(n);
+}
+
+function labelFromItem(item, ascii) {
+  if (item === null || item === undefined) return '';
+  if (typeof item === 'object' && !Array.isArray(item)) {
+    for (const k of ['label', 'shortLabel', 'denomLabel', 'text']) {
+      if (typeof item[k] === 'string' && item[k].trim()) {
+        const s = asciiClean(item[k], ascii);
+        if (s) return s;
+      }
+    }
+  }
+  if (typeof item === 'string') return asciiClean(item, ascii);
+  const n = numFromItem(item);
+  return n !== null ? asciiClean(fmtChipVal(n), ascii) : '';
+}
+
+function normValEntry(item, ascii) {
+  const value = numFromItem(item);
+  const label = labelFromItem(item, ascii);
+  const effValue = value !== null ? value : numFromItem(label);
+  return { value: effValue, label };
+}
+
+function entryEmpty(it) {
+  return !it || (it.value === null && !it.label);
+}
+
+function resolveSeatUnitSpec(g, state, s, ascii) {
+  for (const mapField of ['checkerValues', 'chipValues']) {
+    const m = g && g[mapField];
+    if (m && typeof m === 'object') {
+      const e = Array.isArray(m) ? m[s] : (m[s] !== undefined ? m[s] : m['seat' + s]);
+      if (e !== undefined && e !== null) {
+        const spec = { value: numFromItem(e), label: labelFromItem(e, ascii) };
+        if (spec.value !== null) spec.label = spec.label || asciiClean(fmtChipVal(spec.value), ascii);
+        if (spec.value !== null || spec.label) return spec;
+      }
+    }
+  }
+  const cs = g && g.checkerStyles;
+  let e;
+  if (Array.isArray(cs)) e = cs[s];
+  else if (cs && typeof cs === 'object') e = cs[s] !== undefined ? cs[s] : cs['seat' + s];
+  if (e === undefined || e === null) return null;
+
+  let styleKey = null;
+  if (typeof e === 'number') {
+    return { value: e, label: asciiClean(fmtChipVal(e), ascii) };
+  } else if (typeof e === 'string') {
+    const es = e.trim();
+    if (!es) return null;
+    if (/^\$?\d/.test(es)) {
+      return { value: numFromItem(es), label: asciiClean(es, ascii) };
+    }
+    styleKey = es;
+  } else if (typeof e === 'object') {
+    const spec = { value: numFromItem(e), label: labelFromItem(e, ascii) };
+    if (spec.value !== null) spec.label = spec.label || asciiClean(fmtChipVal(spec.value), ascii);
+    if (spec.value !== null || spec.label) return spec;
+    styleKey = e.id || e.key || null;
+  }
+  if (!styleKey) return null;
+  const maps = [
+    g && g.checkerStyleValues, g && g.styleValues, g && g.checkerStylesMeta, g && g.styles,
+    state && state.checkerStyleValues, state && state.styleValues, state && state.styles,
+  ];
+  for (const src of maps) {
+    if (!src || typeof src !== 'object') continue;
+    const def = Array.isArray(src)
+      ? src.find(x => x && typeof x === 'object' && (x.id === styleKey || x.key === styleKey))
+      : src[styleKey];
+    if (def === undefined || def === null) continue;
+    if (typeof def === 'number') return { value: def, label: asciiClean(fmtChipVal(def), ascii) };
+    const dspec = { value: numFromItem(def), label: labelFromItem(def, ascii) };
+    if (dspec.value !== null) dspec.label = dspec.label || asciiClean(fmtChipVal(dspec.value), ascii);
+    if (dspec.value !== null || dspec.label) return dspec;
+  }
+
+  const cubeStakeCandidates = [
+    g && g.cubeAccount && g.cubeAccount.stake,
+    g && g.cubeStake,
+    (g && g.cubeRules && typeof g.cubeRules === 'object') ? g.baseStake : undefined,
+  ];
+  for (const cs of cubeStakeCandidates) {
+    if (cs === undefined || cs === null || cs === '') continue;
+    const n = Number(cs);
+    if (Number.isFinite(n) && n > 0) return { value: n, label: asciiClean(fmtChipVal(n), ascii) };
+  }
+  return null;
+}
+
+function bgOnBoardCount(g, s) {
+  const board = g && Array.isArray(g.board) ? g.board : [];
+  let n = 0;
+  for (let i = 0; i < 24; i++) {
+    const v = Number(board[i]) || 0;
+    if ((s === 0 && v > 0) || (s === 1 && v < 0)) n += Math.abs(v);
+  }
+  return n;
+}
+
+function bgPipsForSeat(g, s) {
+  const board = g && Array.isArray(g.board) ? g.board : [];
+  let pips = barVal(g, s) * 25;
+  for (let i = 0; i < 24; i++) {
+    const v = Number(board[i]) || 0;
+    if ((s === 0 && v > 0) || (s === 1 && v < 0)) {
+      const dist = s === 0 ? (i + 1) : (24 - i);
+      pips += dist * Math.abs(v);
+    }
+  }
+  return pips;
+}
+
+function deriveBgValues(g, state, ascii) {
+  g = g || {};
+  const board = Array.isArray(g.board) ? g.board : new Array(24).fill(0);
+  const pointVals = Array.from({ length: 24 }, () => []);
+  const barFromCheckers = [[], []];
+  const seatUnits = [resolveSeatUnitSpec(g, state, 0, ascii), resolveSeatUnitSpec(g, state, 1, ascii)];
+  let anyReal = Boolean(seatUnits[0] || seatUnits[1]);
+
+  const noteReal = arr => { if (Array.isArray(arr) && arr.some(it => !entryEmpty(it))) anyReal = true; };
+
+  const fillPointEntry = (i, entry) => {
+    const v = Number(board[i]) || 0;
+    const cnt = Math.max(1, Math.abs(v));
+    if (Array.isArray(entry)) {
+      pointVals[i] = entry.map(it => normValEntry(it, ascii));
+      noteReal(pointVals[i]);
+    } else if (entry && typeof entry === 'object' && Array.isArray(entry.values)) {
+      pointVals[i] = entry.values.map(it => normValEntry(it, ascii));
+      noteReal(pointVals[i]);
+    } else if (entry !== null && entry !== undefined && entry !== '' && entry !== false) {
+      const it = normValEntry(entry, ascii);
+      if (!entryEmpty(it)) {
+        pointVals[i] = Array.from({ length: cnt }, () => it);
+        anyReal = true;
+      }
+    }
+  };
+
+  const fillSeatList = (s, list) => {
+    if (!Array.isArray(list)) return;
+    const hasLoc = list.some(it => it && typeof it === 'object' && !Array.isArray(it) && (
+      Number.isFinite(Number(it.point)) || Number.isFinite(Number(it.pos)) || Number.isFinite(Number(it.index)) ||
+      it.bar === true || it.onBar === true
+    ));
+    if (hasLoc) {
+      for (const it of list) {
+        if (!it || typeof it !== 'object') continue;
+        const pt = Number(it.point !== undefined ? it.point : (it.pos !== undefined ? it.pos : it.index));
+        const e = normValEntry(it, ascii);
+        if (it.bar === true || it.onBar === true || !Number.isInteger(pt) || pt < 0 || pt > 23) barFromCheckers[s].push(e);
+        else pointVals[pt].push(e);
+      }
+      noteReal(barFromCheckers[s]);
+      for (let i = 0; i < 24; i++) noteReal(pointVals[i]);
+      return;
+    }
+
+    let cur = 0;
+    for (let i = 0; i < 24; i++) {
+      const v = Number(board[i]) || 0;
+      const seat = v > 0 ? 0 : (v < 0 ? 1 : -1);
+      if (seat !== s) continue;
+      const cnt = Math.abs(v);
+      for (let k = 0; k < cnt && cur < list.length; k++, cur++) {
+        pointVals[i].push(normValEntry(list[cur], ascii));
+      }
+    }
+    while (cur < list.length) barFromCheckers[s].push(normValEntry(list[cur++], ascii));
+    for (let i = 0; i < 24; i++) noteReal(pointVals[i]);
+    noteReal(barFromCheckers[s]);
+  };
+
+  const ck = g.checkers;
+  const ckSrc = (ck && !Array.isArray(ck) && typeof ck === 'object' && (Array.isArray(ck.board) || Array.isArray(ck.points)))
+    ? (ck.board || ck.points) : ck;
+
+  if (Array.isArray(ckSrc)) {
+    if (ckSrc.length === 24) {
+      for (let i = 0; i < 24; i++) fillPointEntry(i, ckSrc[i]);
+    } else if (ckSrc.length === 2 && (Array.isArray(ckSrc[0]) || Array.isArray(ckSrc[1]))) {
+      fillSeatList(0, ckSrc[0]);
+      fillSeatList(1, ckSrc[1]);
+    } else {
+
+      let placedAny = false;
+      for (const it of ckSrc) {
+        if (!it || typeof it !== 'object' || Array.isArray(it)) continue;
+        const rawSeat = it.seat !== undefined ? it.seat : (it.player !== undefined ? it.player : it.side);
+        const s = Number(rawSeat);
+        if (s !== 0 && s !== 1) continue;
+        placedAny = true;
+        const pt = Number(it.point !== undefined ? it.point : (it.pos !== undefined ? it.pos : it.index));
+        const e = normValEntry(it, ascii);
+        if (it.bar === true || it.onBar === true || !Number.isInteger(pt) || pt < 0 || pt > 23) barFromCheckers[s].push(e);
+        else pointVals[pt].push(e);
+      }
+      if (placedAny) anyReal = true;
+    }
+  } else if (ckSrc && typeof ckSrc === 'object') {
+    const keys = Object.keys(ckSrc);
+    const looksPointMap = keys.some(k => /^\d+$/.test(k) && Number(k) >= 2 && Number(k) <= 23);
+    if (looksPointMap) {
+      for (let i = 0; i < 24; i++) if (ckSrc[i] !== undefined) fillPointEntry(i, ckSrc[i]);
+    } else {
+      if (ckSrc[0] !== undefined || ckSrc.seat0 !== undefined) fillSeatList(0, ckSrc[0] || ckSrc.seat0);
+      if (ckSrc[1] !== undefined || ckSrc.seat1 !== undefined) fillSeatList(1, ckSrc[1] || ckSrc.seat1);
+    }
+  }
+
+  const barValLists = [null, null];
+  const barValTotals = [null, null];
+  for (const s of [0, 1]) {
+    const bv = g.barValues !== undefined ? g.barValues : g.barCheckerValues;
+    const be = Array.isArray(bv) ? bv[s] : (bv && typeof bv === 'object' ? (bv[s] !== undefined ? bv[s] : bv['seat' + s]) : undefined);
+    const bc = barVal(g, s);
+    if (Array.isArray(be)) {
+      barValLists[s] = be.map(it => normValEntry(it, ascii));
+      noteReal(barValLists[s]);
+    } else if (be && typeof be === 'object') {
+      if (Array.isArray(be.values)) {
+        barValLists[s] = be.values.map(it => normValEntry(it, ascii));
+        noteReal(barValLists[s]);
+      } else if (numFromItem(be.total) !== null) {
+        barValTotals[s] = numFromItem(be.total);
+        anyReal = true;
+      } else {
+        const e = normValEntry(be, ascii);
+        if (!entryEmpty(e)) { barValLists[s] = Array.from({ length: Math.max(1, bc) }, () => e); anyReal = true; }
+      }
+    } else if (typeof be === 'number' && Number.isFinite(be)) {
+      barValLists[s] = Array.from({ length: Math.max(1, bc) }, () => ({ value: be, label: asciiClean(fmtChipVal(be), ascii) }));
+      anyReal = true;
+    }
+  }
+
+  const earnedLabels = ['', ''];
+  for (const s of [0, 1]) {
+    const ev = Array.isArray(g.earned) ? g.earned[s] : (g.earned && typeof g.earned === 'object' ? g.earned[s] : undefined);
+    if (Array.isArray(ev) && ev.length) earnedLabels[s] = labelFromItem(ev[0], ascii);
+    else if (ev !== undefined && ev !== null) earnedLabels[s] = labelFromItem(ev, ascii);
+  }
+
+  const seatLabel = ['', ''];
+  const seatInfo = [];
+  for (const s of [0, 1]) {
+    const su = seatUnits[s];
+    let lbl = su && su.label ? su.label : '';
+    if (!lbl) {
+      for (let i = 0; i < 24 && !lbl; i++) {
+        const v = Number(board[i]) || 0;
+        const seat = v > 0 ? 0 : (v < 0 ? 1 : -1);
+        if (seat !== s) continue;
+        const arr = pointVals[i];
+        for (const it of arr) if (it.label) { lbl = it.label; break; }
+      }
+    }
+    if (!lbl && barValLists[s]) {
+      for (const it of barValLists[s]) if (it.label) { lbl = it.label; break; }
+    }
+    if (!lbl && barFromCheckers[s].length) lbl = barFromCheckers[s][0].label || '';
+    seatLabel[s] = lbl;
+
+    let boardSum = 0, boardKnown = true;
+    for (let i = 0; i < 24; i++) {
+      const v = Number(board[i]) || 0;
+      const seat = v > 0 ? 0 : (v < 0 ? 1 : -1);
+      if (seat !== s) continue;
+      const cnt = Math.abs(v);
+      for (let k = 0; k < cnt; k++) {
+        let item = null;
+        if (pointVals[i].length) item = pointVals[i][Math.min(k, pointVals[i].length - 1)];
+        else if (su && (su.value !== null || su.label)) item = su;
+        const n = item ? item.value : null;
+        if (typeof n === 'number' && Number.isFinite(n)) boardSum += n;
+        else boardKnown = false;
+      }
+    }
+
+    const bc = barVal(g, s);
+    let barSum = 0, barKnown = true;
+    if (barValTotals[s] !== null) {
+      barSum = barValTotals[s];
+    } else if (bc > 0) {
+      const bList = (barValLists[s] && barValLists[s].length) ? barValLists[s] : (barFromCheckers[s].length ? barFromCheckers[s] : null);
+      for (let k = 0; k < bc; k++) {
+        const item = bList ? bList[Math.min(k, bList.length - 1)] : su;
+        const n = item ? item.value : null;
+        if (typeof n === 'number' && Number.isFinite(n)) barSum += n;
+        else barKnown = false;
+      }
+    }
+
+    const totalNum = (boardKnown && barKnown) ? (boardSum + barSum) : null;
+    if (anyReal) {
+      seatInfo.push({ label: lbl, totalStr: totalNum !== null ? fmtTotalVal(totalNum) : 'n/a', cosmetic: false });
+    } else {
+      const cosLbl = s === 0 ? '1K' : '5K';
+      const cosUnit = s === 0 ? 1000 : 5000;
+      const cosTotal = cosUnit * (bgOnBoardCount(g, s) + bc);
+      seatInfo.push({ label: cosLbl, totalStr: '~' + fmtTotalVal(cosTotal), cosmetic: true });
+    }
+  }
+
+  const pointStackLabel = (i, sIdx) => {
+    const arr = pointVals[i];
+    if (anyReal && arr && arr.length) {
+      const it = arr[Math.min(Math.max(0, sIdx), arr.length - 1)];
+      if (it && (it.label || it.value !== null)) return it.label || asciiClean(fmtChipVal(it.value), ascii);
+    }
+    const seat = (Number(board[i]) || 0) > 0 ? 0 : ((Number(board[i]) || 0) < 0 ? 1 : -1);
+    if (seat === 0 || seat === 1) {
+      if (anyReal && seatLabel[seat]) return seatLabel[seat];
+      return seatInfo[seat].label;
+    }
+    return anyReal ? '' : seatInfo[0].label;
+  };
+
+  const barStackLabel = (s, sIdx) => {
+    const list = (barValLists[s] && barValLists[s].length) ? barValLists[s] : barFromCheckers[s];
+    if (anyReal && list && list.length) {
+      const it = list[Math.min(Math.max(0, sIdx), list.length - 1)];
+      if (it && (it.label || it.value !== null)) return it.label || asciiClean(fmtChipVal(it.value), ascii);
+    }
+    return seatInfo[s].label;
+  };
+
+  const offStackLabel = (s) => {
+    if (anyReal && earnedLabels[s]) return earnedLabels[s];
+    return seatInfo[s].label;
+  };
+
+  return {
+    available: anyReal,
+    fallback: !anyReal,
+    seatInfo,
+    pointStackLabel,
+    barStackLabel,
+    offStackLabel,
+  };
 }
 
 function pointStackCell(count, seat, stackIdx, fromTop, slotW, ascii, p) {
   const w = Math.max(1, slotW);
-
   if (count === 0) return ' '.repeat(w);
   if (stackIdx === 0 && count > 5) {
-    const badge = `(${count})`.slice(0, w);
+    const badge = `(${count})`;
     const plain = slotFit(badge, w);
     return p && !p.noColor ? (seat === 0 ? p.accent(plain) : p.warn(plain)) : plain;
   }
@@ -93,53 +725,247 @@ function pointStackCell(count, seat, stackIdx, fromTop, slotW, ascii, p) {
   return cell;
 }
 
-function boardInnerLines(g, innerW, ascii, p) {
-  const board = g && Array.isArray(g.board) ? g.board : new Array(24).fill(0);
-  const slotW = Math.max(2, Math.floor((innerW - 2) / 12));
+function paintSeat(text, seat, isSel, p) {
+  if (!p || p.noColor) return text;
+  if (isSel) return p.sel(text);
+  return seat === 0 ? p.accent(text) : (seat === 1 ? p.warn(text) : p.muted(text));
+}
 
-  const topIdx = [];
-  for (let i = 12; i <= 23; i++) topIdx.push(i);
-  const botIdx = [];
-  for (let i = 11; i >= 0; i--) botIdx.push(i);
+function boardInnerLines(g, innerW, ascii, p, state = {}) {
+  const board = g && Array.isArray(g.board) ? g.board : new Array(24).fill(0);
+  const iw = Math.max(10, Math.floor(Number(innerW) || 46));
+  const slotW = Math.max(3, Math.floor((iw - BG_BAR_W - BG_OFF_W) / 12));
+  const viewMode = bgViewMode(state);
+  const vals = viewMode === 'values' ? deriveBgValues(g || {}, state, ascii) : null;
+
+  const legal = g && Array.isArray(g.legal) ? g.legal : [];
+  const selIdx = Math.max(0, Math.min(Math.max(0, legal.length - 1), Number(state.selectedMove) || 0));
+  const selMove = legal[selIdx] || null;
+  const moverSeat = (g && (g.turn === 0 || g.turn === 1)) ? g.turn
+    : ((g && (g.seat === 0 || g.seat === 1)) ? g.seat : (barVal(g, 1) > 0 && barVal(g, 0) === 0 ? 1 : 0));
+
+  const selFrom = selMove && !isBgBarFrom(selMove.from) ? Number(selMove.from) : null;
+  const selTo = selMove && !isBgOffTo(selMove.to) ? Number(selMove.to) : null;
+  const barSourceSel = Boolean(selMove && isBgBarFrom(selMove.from));
+  const barSourceSeat = barSourceSel ? moverSeat : -1;
+  const offTargetSel = Boolean(selMove && isBgOffTo(selMove.to));
+  const offTargetSeat = offTargetSel ? moverSeat : -1;
+
+  const legalSources = new Set();
+  let barInLegalSources = false;
+  for (const m of legal) {
+    if (!m || m.from === undefined || m.from === null) continue;
+    if (isBgBarFrom(m.from)) barInLegalSources = true;
+    else legalSources.add(Number(m.from));
+  }
+
+  const pointMark = i => {
+    if (selFrom !== null && i === selFrom) return '>';
+    if (selTo !== null && i === selTo) return '*';
+    if (legalSources.has(i)) return '+';
+    return '';
+  };
+
+  const topL = [12, 13, 14, 15, 16, 17];
+  const topR = [18, 19, 20, 21, 22, 23];
+  const botL = [11, 10, 9, 8, 7, 6];
+  const botR = [5, 4, 3, 2, 1, 0];
+  const gridRawW = 12 * slotW + BG_BAR_W + BG_OFF_W;
+  const leftMargin = ' '.repeat(Math.max(0, Math.floor((iw - gridRawW) / 2)));
+
+  const labelCellForPoint = i => {
+    const mk = pointMark(i);
+    const raw = mk + String(i + 1);
+    const plain = mk ? fitCell(raw, slotW) : slotFit(String(i + 1), slotW);
+    if (!p || p.noColor) return plain;
+    if (mk === '>' || mk === '*') return p.sel(plain);
+    if (mk === '+') return p.accent(plain);
+    return p.muted ? p.muted(plain) : plain;
+  };
+
+  const barLabelCell = bs => {
+    const isSelBar = barSourceSeat === bs;
+    const isPlayBar = !isSelBar && barInLegalSources && (barVal(g, bs) > 0 || moverSeat === bs);
+    const plain = isSelBar ? fitCell('>BAR', BG_BAR_W) : (isPlayBar ? fitCell('+BAR', BG_BAR_W) : slotFit('BAR', BG_BAR_W));
+    if (!p || p.noColor) return plain;
+    if (isSelBar) return p.sel(plain);
+    if (isPlayBar) return p.accent(plain);
+    return p.muted ? p.muted(plain) : plain;
+  };
+
+  const offLabelCell = os => {
+    const isSelOff = offTargetSeat === os;
+    const plain = isSelOff ? fitCell('*OFF', BG_OFF_W) : slotFit('OFF', BG_OFF_W);
+    if (!p || p.noColor) return plain;
+    return isSelOff ? p.sel(plain) : (p.muted ? p.muted(plain) : plain);
+  };
+
+  const labelRow = (lArr, barSeat, rArr, offSeat) =>
+    leftMargin + lArr.map(labelCellForPoint).join('') + barLabelCell(barSeat) + rArr.map(labelCellForPoint).join('') + offLabelCell(offSeat);
+
+  const stackCellForPoint = (i, sIdx) => {
+    const v = Number(board[i]) || 0;
+    const n = Math.abs(v);
+    const seat = v > 0 ? 0 : (v < 0 ? 1 : -1);
+    const mk = pointMark(i);
+    const prefix = mk === '>' || mk === '*' ? mk : '';
+    const isSel = Boolean(prefix);
+
+    if (viewMode === 'checkers') {
+      if (sIdx === 0 && n > 5) {
+        const plain = fitCell(prefix ? prefix + String(n) : `(${n})`, slotW);
+        return paintSeat(plain, seat, isSel, p);
+      }
+      if (sIdx < Math.min(n, 5)) {
+        const plain = prefix ? fitCell(prefix + checkerGlyph(seat, ascii), slotW) : slotFit(checkerGlyph(seat, ascii), slotW);
+        return paintSeat(plain, seat, isSel, p);
+      }
+      if (prefix && sIdx === 0) {
+        const plain = fitCell(prefix + checkerGlyph(seat === -1 ? moverSeat : seat, ascii), slotW);
+        return paintSeat(plain, seat === -1 ? moverSeat : seat, true, p);
+      }
+      return ' '.repeat(slotW);
+    }
+
+    if (viewMode === 'values') {
+      if (sIdx < Math.min(n, 5)) {
+        const lbl = vals.pointStackLabel(i, sIdx);
+        const plain = prefix ? fitCell(prefix + lbl, slotW) : slotFit(lbl, slotW);
+        return paintSeat(plain, seat, isSel, p);
+      }
+      if (prefix && sIdx === 0) {
+        const plain = fitCell(prefix + checkerGlyph(seat === -1 ? moverSeat : seat, ascii), slotW);
+        return paintSeat(plain, seat === -1 ? moverSeat : seat, true, p);
+      }
+      return ' '.repeat(slotW);
+    }
+
+    if (sIdx === 0) {
+      if (n > 0) {
+        const plain = slotFit(`${seat === 0 ? 'O' : 'X'}x${n}`, slotW);
+        return paintSeat(plain, seat, false, p);
+      }
+      return ' '.repeat(slotW);
+    }
+    if (prefix && sIdx === 1) {
+      const plain = fitCell(prefix + checkerGlyph(seat === -1 ? moverSeat : seat, ascii), slotW);
+      return paintSeat(plain, seat === -1 ? moverSeat : seat, true, p);
+    }
+    return ' '.repeat(slotW);
+  };
+
+  const barStackCell = (bs, sIdx) => {
+    const bc = barVal(g, bs);
+    const isSelBar = barSourceSeat === bs;
+    const prefix = isSelBar ? '>' : '';
+    if (viewMode === 'checkers') {
+      if (sIdx === 0 && bc > 5) return paintSeat(fitCell(prefix ? '>' + bc : `(${bc})`, BG_BAR_W), bs, isSelBar, p);
+      if (sIdx < Math.min(bc, 5)) {
+        const txt = prefix ? prefix + checkerGlyph(bs, ascii) : checkerGlyph(bs, ascii);
+        return paintSeat(prefix ? fitCell(txt, BG_BAR_W) : slotFit(txt, BG_BAR_W), bs, isSelBar, p);
+      }
+      if (isSelBar && sIdx === 0) return paintSeat(fitCell('>' + checkerGlyph(bs, ascii), BG_BAR_W), bs, true, p);
+      return ' '.repeat(BG_BAR_W);
+    }
+    if (viewMode === 'values') {
+      if (sIdx < Math.min(bc, 5)) {
+        const lbl = vals.barStackLabel(bs, sIdx);
+        return paintSeat(fitCell(prefix + lbl, BG_BAR_W), bs, isSelBar, p);
+      }
+      if (isSelBar && sIdx === 0) return paintSeat(fitCell('>' + vals.barStackLabel(bs, 0), BG_BAR_W), bs, true, p);
+      return ' '.repeat(BG_BAR_W);
+    }
+    if (sIdx === 0 && (bc > 0 || isSelBar)) {
+      const txt = `${prefix}${bs === 0 ? 'O' : 'X'}x${bc}`;
+      return paintSeat(fitCell(txt, BG_BAR_W), bs, isSelBar, p);
+    }
+    return ' '.repeat(BG_BAR_W);
+  };
+
+  const offStackCell = (os, sIdx) => {
+    const oc = offVal(g, os);
+    const isSelOff = offTargetSeat === os;
+    const prefix = isSelOff ? '*' : '';
+    if (viewMode === 'checkers') {
+      if (sIdx === 0 && oc > 5) return paintSeat(fitCell(prefix ? '*' + oc : `(${oc})`, BG_OFF_W), os, isSelOff, p);
+      if (sIdx < Math.min(oc, 5)) {
+        const txt = prefix ? prefix + checkerGlyph(os, ascii) : checkerGlyph(os, ascii);
+        return paintSeat(prefix ? fitCell(txt, BG_OFF_W) : slotFit(txt, BG_OFF_W), os, isSelOff, p);
+      }
+      if (isSelOff && sIdx === 0) return paintSeat(fitCell('*' + checkerGlyph(os, ascii), BG_OFF_W), os, true, p);
+      return ' '.repeat(BG_OFF_W);
+    }
+    if (viewMode === 'values') {
+      if (sIdx < Math.min(oc, 5) || (isSelOff && sIdx === 0)) {
+        const lbl = vals.offStackLabel(os) || checkerGlyph(os, ascii);
+        return paintSeat(fitCell(prefix + lbl, BG_OFF_W), os, isSelOff, p);
+      }
+      return ' '.repeat(BG_OFF_W);
+    }
+    if (sIdx === 0 && (oc > 0 || isSelOff)) {
+      return paintSeat(fitCell(`${prefix}${os === 0 ? 'O' : 'X'}x${oc}`, BG_OFF_W), os, isSelOff, p);
+    }
+    return ' '.repeat(BG_OFF_W);
+  };
+
+  const stackRow = (lArr, barSeat, rArr, offSeat, sIdx) =>
+    leftMargin + lArr.map(i => stackCellForPoint(i, sIdx)).join('') + barStackCell(barSeat, sIdx) +
+    rArr.map(i => stackCellForPoint(i, sIdx)).join('') + offStackCell(offSeat, sIdx);
+
+  const textRow = s => padVisible(truncateVisible(s, iw), iw);
 
   const lines = [];
+  lines.push(labelRow(topL, 0, topR, 1));
+  for (let s = 0; s < 5; s++) lines.push(stackRow(topL, 0, topR, 1, s));
 
-  lines.push(p.muted ? p.muted(topIdx.map(i => slotFit(String(i + 1), slotW)).join('')) : topIdx.map(i => slotFit(String(i + 1), slotW)).join(''));
-
-  for (let s = 0; s < 5; s++) {
-    const row = topIdx.map(i => {
-      const v = Number(board[i]) || 0;
-      const seat = v > 0 ? 0 : (v < 0 ? 1 : -1);
-      return pointStackCell(Math.abs(v), seat, s, true, slotW, ascii, p);
-    }).join('');
-    lines.push(row);
+  if (viewMode === 'values') {
+    lines.push(textRow(seatHeaderLine(g, vals, 0, ascii)));
+  } else {
+    let bo = `Bar: ${barVal(g, 0)}/${barVal(g, 1)}   Off: ${offVal(g, 0)}/${offVal(g, 1)}`;
+    if (barSourceSel) bo += '  >BAR';
+    if (offTargetSel) bo += '  *OFF';
+    lines.push(textRow(bo));
   }
 
-  lines.push(truncateVisible(`Bar: ${barVal(g, 0)}/${barVal(g, 1)}   Off: ${offVal(g, 0)}/${offVal(g, 1)}`, innerW));
-
-  lines.push(truncateVisible(`Dice: ${diceLabel(g, ascii)}`, innerW));
-
-  const legalN = g && Array.isArray(g.legal) ? g.legal.length : 0;
-  const extra = g && g.doubleOffer ? ' | double offered' : (reviewRemainingMs(g) > 0 ? ' | roll review' : '');
-  lines.push(truncateVisible(`Legal: ${legalN} moves${extra}`, innerW));
-
-  for (let s = 4; s >= 0; s--) {
-    const row = botIdx.map(i => {
-      const v = Number(board[i]) || 0;
-      const seat = v > 0 ? 0 : (v < 0 ? 1 : -1);
-      return pointStackCell(Math.abs(v), seat, s, false, slotW, ascii, p);
-    }).join('');
-    lines.push(row);
+  if (viewMode === 'values') {
+    lines.push(textRow(`Dice: ${diceLabel(g, ascii)}  VALUES${vals.fallback ? ' (cosmetic fallback)' : ''}`));
+  } else if (viewMode === 'counts') {
+    lines.push(textRow(`Dice: ${diceLabel(g, ascii)}  COUNTS`));
+  } else {
+    lines.push(textRow(`Dice: ${diceLabel(g, ascii)}`));
   }
 
-  lines.push(p.muted ? p.muted(botIdx.map(i => slotFit(String(i + 1), slotW)).join('')) : botIdx.map(i => slotFit(String(i + 1), slotW)).join(''));
+  const reviewTag = reviewRemainingMs(g) > 0 ? ' [review]' : '';
+  lines.push(textRow(cubeLineText(g, reviewTag ? iw - reviewTag.length : iw, ascii, state) + reviewTag));
 
+  for (let s = 4; s >= 0; s--) lines.push(stackRow(botL, 1, botR, 0, s));
+  lines.push(labelRow(botL, 1, botR, 0));
+
+  if (viewMode === 'values') {
+    lines.push(textRow(seatHeaderLine(g, vals, 1, ascii)));
+  } else {
+    const players = playersArr(g || {});
+    const n0 = asciiClean(truncateVisible(playerName(players[0], 'seat0'), 10), ascii);
+    const n1 = asciiClean(truncateVisible(playerName(players[1], 'seat1'), 10), ascii);
+    lines.push(textRow(`${checkerGlyph(0, ascii)}=${n0} ${checkerGlyph(1, ascii)}=${n1} >src *tgt +play`));
+  }
+
+  return lines.slice(0, 16).map(l => fitCell(l, iw));
+}
+
+function seatHeaderLine(g, vals, s, ascii) {
   const players = playersArr(g || {});
-  const n0 = truncateVisible(playerName(players[0], 'seat0'), 14);
-  const n1 = truncateVisible(playerName(players[1], 'seat1'), 14);
-  lines.push(truncateVisible(`${checkerGlyph(0, ascii)}=${n0}  ${checkerGlyph(1, ascii)}=${n1}`, innerW));
-
-  return lines.slice(0, 16);
+  const nm = asciiClean(playerName(players[s], 'seat' + s), ascii).slice(0, 8) || ('seat' + s);
+  const info = vals.seatInfo[s];
+  const lbl = asciiClean(info.label || '', ascii).slice(0, 5);
+  const ch = checkerGlyph(s, ascii);
+  const base = `${ch} ${nm} [${lbl}] Total:${info.totalStr} Bar:${barVal(g, s)} Off:${offVal(g, s)} Pips:${bgPipsForSeat(g, s)}`;
+  let line = info.cosmetic ? base + ' cosm' : base;
+  if (g && g.spectator !== true && (g.seat === 0 || g.seat === 1) && s === g.seat && g.cubeAccount && typeof g.cubeAccount === 'object') {
+    const an = Number(g.cubeAccount.net), al = Number(g.cubeAccount.liability);
+    if (Number.isFinite(an) && Number.isFinite(al)) line += ` Net:${fmtSigned(an)} Liab:${fmtInt(al)}`;
+  }
+  return line;
 }
 
 function chatLineSafe(m, innerW, ascii) {
@@ -193,29 +1019,54 @@ function renderCompactBackgammon(state, o) {
   const { cols, rows, ascii, p } = o;
   const g = state.game || {};
   const b = Array.isArray(g.board) ? g.board : [];
+  const legal = Array.isArray(g.legal) ? g.legal : [];
+  const sel = Math.max(0, Math.min(Math.max(0, legal.length - 1), Number(state.selectedMove) || 0));
+  const selMove = legal[sel] || null;
+  const selFrom = selMove && !isBgBarFrom(selMove.from) ? Number(selMove.from) : null;
+  const selTo = selMove && !isBgOffTo(selMove.to) ? Number(selMove.to) : null;
+  const barSrc = Boolean(selMove && isBgBarFrom(selMove.from));
+  const offTgt = Boolean(selMove && isBgOffTo(selMove.to));
+
   const lines = [];
-  lines.push(leftRight(p.title(ascii ? '369 TABLES > Backgammon (compact)' : '369 TABLES > Backgammon (compact)'), `[${p.theme}]`, cols));
+  lines.push(leftRight(p.title('369 TABLES > Backgammon (compact)'), `[${p.theme}]`, cols));
   lines.push(truncateVisible(`ID:${cleanText(g.id || state.gameId || '?')} st:${g.status || '?'} v:${g.version ?? '?'} seat:${g.seat ?? '?'}`, cols));
-  lines.push(truncateVisible(`Turn: ${bgTurnLabel(g)} | Dice: ${diceLabel(g, true)}`, cols));
-  lines.push(truncateVisible(`Bar ${barVal(g, 0)}/${barVal(g, 1)} Off ${offVal(g, 0)}/${offVal(g, 1)} | ${checkerGlyph(0, true)}=+ seat0 ${checkerGlyph(1, true)}=- seat1`, cols));
+  lines.push(truncateVisible(`Turn: ${bgTurnLabel(g)} | Dice: ${diceLabel(g, ascii)}`, cols));
+  lines.push(truncateVisible(cubeLineText(g, cols, ascii, state), cols));
+  if (state.cubePreviewOpen) {
+    for (const pl of cubePreviewPanelLines(g, state, true).slice(0, 6)) {
+      lines.push(truncateVisible(ascii ? pl : pl, cols));
+    }
+  }
+
+  const barPlain = `Bar ${barVal(g, 0)}/${barVal(g, 1)} Off ${offVal(g, 0)}/${offVal(g, 1)} | ${checkerGlyph(0, ascii)}=+ seat0 ${checkerGlyph(1, ascii)}=- seat1`;
+  let barMarked = `Bar ${barVal(g, 0)}/${barVal(g, 1)} Off ${offVal(g, 0)}/${offVal(g, 1)}`;
+  if (barSrc) barMarked += ' >BAR';
+  if (offTgt) barMarked += ' *OFF';
+  barMarked += ` | ${checkerGlyph(0, ascii)}=+ seat0 ${checkerGlyph(1, ascii)}=- seat1`;
+  lines.push(truncateVisible(visibleWidth(barMarked) <= cols ? barMarked : barPlain, cols));
+
   for (let r = 0; r < 4; r++) {
-    const seg = [];
+    const segPlain = [];
+    const segMark = [];
     for (let i = r * 6; i < r * 6 + 6; i++) {
       const v = Number(b[i]) || 0;
-      seg.push(`${i + 1}:${v > 0 ? '+' + v : v}`);
+      const cntStr = v > 0 ? '+' + v : String(v);
+      segPlain.push(`${i + 1}:${cntStr}`);
+      const mk = (selFrom !== null && i === selFrom) ? '>' : ((selTo !== null && i === selTo) ? '*' : '');
+      segMark.push(`${mk}${i + 1}:${cntStr}`);
     }
-    lines.push(truncateVisible(seg.join(' '), cols));
+    const markedRow = segMark.join(' ');
+    lines.push(truncateVisible(visibleWidth(markedRow) <= cols ? markedRow : segPlain.join(' '), cols));
   }
-  const legal = Array.isArray(g.legal) ? g.legal : [];
-  lines.push(truncateVisible(`Legal (${legal.length}) [sel ${(state.selectedMove || 0) + 1}]:`, cols));
+  lines.push(truncateVisible(`Legal (${legal.length}) [sel ${sel + 1}] ${bgViewMode(state).toUpperCase()}:`, cols));
   for (let i = 0; i < Math.min(3, legal.length); i++) {
-    lines.push(truncateVisible(` ${i === (state.selectedMove || 0) ? '>' : ' '} ${formatBgMoveLine(legal[i], i + 1)}`, cols));
+    lines.push(truncateVisible(` ${i === sel ? '>' : ' '} ${formatBgMoveLine(legal[i], i + 1)}`, cols));
   }
   if (state.inputMode === 'move') lines.push(truncateVisible(`Move: ${state.moveInput}_`, cols));
   else if (state.inputMode === 'chat') lines.push(truncateVisible(`Chat: ${state.chatInput}_ (${String(state.chatInput || '').length}/120)`, cols));
   lines.push(truncateVisible(`Status: ${cleanText(state.statusLine || '')}`, cols));
-  lines.push(truncateVisible('r:roll Arrows:sel Enter:move m:type Tab:chat Esc:lobby q:quit', cols));
-  return composeScreenGrid(lines, cols, rows, (typeof ascii !== "undefined" ? ascii : o.ascii));
+  lines.push(truncateVisible(state.cubePreviewOpen ? 'Cube preview: y/Enter send quote  n/Esc cancel (nothing sent)' : 'r:roll m:type v:view d/a/x:cube Tab:chat Esc:lobby', cols));
+  return composeScreenGrid(lines, cols, rows, ascii);
 }
 
 function renderBackgammon(state = {}, opts = {}) {
@@ -237,34 +1088,64 @@ function renderBackgammon(state = {}, opts = {}) {
 
   const footerLines = 3;
   const mainH = Math.max(8, rows - 3 - footerLines);
-  const boardW = Math.min(cols - 26, Math.max(40, Math.floor((cols - 1) * 0.56)));
+  const boardW = Math.min(cols - 24, Math.max(48, Math.floor((cols - 1) * 0.6)));
   const rightW = cols - boardW - 1;
 
-  const bLines = boardInnerLines(g, boardW - 2, ascii, p);
-  const boardBox = borderBox(bLines, boardW, mainH, { title: 'Board (points 1-24)', ascii, p });
+  const viewMode = bgViewMode(state);
+  const bLines = boardInnerLines(g, boardW - 2, ascii, p, state);
+  let boxTitle = 'Board (points 1-24)';
+  if (viewMode === 'values') {
+    const vinfo = deriveBgValues(g, state, ascii);
+    boxTitle = vinfo.fallback ? 'Board VALUES (cosmetic fallback)' : 'Board VALUES';
+  } else if (viewMode === 'counts') {
+    boxTitle = 'Board COUNTS';
+  }
+  const boardBox = borderBox(bLines, boardW, mainH, { title: boxTitle, ascii, p });
 
   const legal = Array.isArray(g.legal) ? g.legal : [];
   const sel = Math.max(0, Math.min(Math.max(0, legal.length - 1), Number(state.selectedMove) || 0));
   const legalH = Math.max(6, Math.floor(mainH * 0.56));
   const chatH = Math.max(4, mainH - legalH);
 
-  const rawLegalWin = Math.max(0, legalH - 2);
-  const legalWinSize = legal.length > rawLegalWin ? Math.max(1, rawLegalWin - 1) : rawLegalWin;
-  const { slice, start } = windowSlice(legal, sel, legalWinSize);
-  const lRows = slice.map((m, i) => {
-    const idx = start + i;
-    const isCur = idx === sel;
-    const txt = `${isCur ? '>' : ' '} ${formatBgMoveLine(m, idx + 1)}`;
-    const t = truncateVisible(txt, rightW - 2);
-    return isCur && !p.noColor ? p.sel(t) : t;
-  });
-  if (!legal.length) lRows.push(p.muted ? p.muted('  (none - roll or wait)') : '  (none - roll or wait)');
-  else if (legal.length > rawLegalWin) lRows.push(truncateVisible(`  (${Math.min(sel + 1, legal.length)}/${legal.length})`, rightW - 2));
+  const cView = cubeViewInfo(g, Date.now(), cubeAnchorForState(g, state));
+  let rightAll;
+  if (state.cubePreviewOpen) {
 
-  const legalBox = borderBox(lRows, rightW, legalH, { title: `Legal moves (${legal.length})`, ascii, p });
-  const cRows = buildChatBoxLines(state, rightW - 2, chatH - 2, ascii, p);
-  const chatBox = borderBox(cRows, rightW, chatH, { title: `Table chat (${(state.chat && state.chat.messages ? state.chat.messages.length : 0)})`, ascii, p });
-  const rightAll = legalBox.concat(chatBox).slice(0, mainH);
+    const pRows = cubePreviewPanelLines(g, state, ascii).map(r => truncateVisible(r, rightW - 2));
+    rightAll = borderBox(pRows, rightW, mainH, { title: 'Cube preview (no POST until y/Enter)', ascii, p });
+  } else if (cView.enabled && cView.pendingOffer) {
+
+    const oRows = cubeOfferPanelLines(g, state, ascii).map(r => truncateVisible(r, rightW - 2));
+    const offerH = Math.min(mainH - 3, Math.max(oRows.length + 2, 8));
+    const oBoxH = Math.max(4, offerH);
+    const remChatH = Math.max(0, mainH - oBoxH);
+    const offerBox = borderBox(oRows, rightW, oBoxH, {
+      title: cView.spectator ? 'Cube public (spectator)' : (cView.decision && cView.decision.revised ? 'Cube revised quote' : 'Cube offer'),
+      ascii,
+      p,
+    });
+    const cRows2 = buildChatBoxLines(state, rightW - 2, Math.max(0, remChatH - 2), ascii, p);
+    const chatBox2 = remChatH >= 4 ? borderBox(cRows2, rightW, remChatH, { title: `Chat (${(state.chat && state.chat.messages ? state.chat.messages.length : 0)})`, ascii, p }) : [];
+    rightAll = offerBox.concat(chatBox2).slice(0, mainH);
+  } else {
+    const rawLegalWin = Math.max(0, legalH - 2);
+    const legalWinSize = legal.length > rawLegalWin ? Math.max(1, rawLegalWin - 1) : rawLegalWin;
+    const { slice, start } = windowSlice(legal, sel, legalWinSize);
+    const lRows = slice.map((m, i) => {
+      const idx = start + i;
+      const isCur = idx === sel;
+      const txt = `${isCur ? '>' : ' '} ${formatBgMoveLine(m, idx + 1)}`;
+      const t = truncateVisible(txt, rightW - 2);
+      return isCur && !p.noColor ? p.sel(t) : t;
+    });
+    if (!legal.length) lRows.push(p.muted ? p.muted('  (none - roll or wait)') : '  (none - roll or wait)');
+    else if (legal.length > rawLegalWin) lRows.push(truncateVisible(`  (${Math.min(sel + 1, legal.length)}/${legal.length})`, rightW - 2));
+
+    const legalBox = borderBox(lRows, rightW, legalH, { title: `Legal moves (${legal.length})`, ascii, p });
+    const cRows = buildChatBoxLines(state, rightW - 2, chatH - 2, ascii, p);
+    const chatBox = borderBox(cRows, rightW, chatH, { title: `Table chat (${(state.chat && state.chat.messages ? state.chat.messages.length : 0)})`, ascii, p });
+    rightAll = legalBox.concat(chatBox).slice(0, mainH);
+  }
   while (rightAll.length < mainH) rightAll.push(' '.repeat(rightW));
 
   for (let i = 0; i < mainH; i++) {
@@ -273,16 +1154,26 @@ function renderBackgammon(state = {}, opts = {}) {
 
   const busyTag = state.busy ? '[busy] ' : '';
   lines.push(truncateVisible(`Status: ${busyTag}${cleanText(state.statusLine || 'Ready.')}`, cols));
-  if (state.inputMode === 'move') {
+  if (state.cubePreviewOpen) {
+    lines.push(truncateVisible('Cube preview: y or Enter confirms & sends quote key | n or Esc cancels (sends nothing)', cols));
+    lines.push(truncateVisible(`v:view(${viewMode.toUpperCase()}) (preview open — other board keys paused) Esc:cancel preview`, cols));
+  } else if (state.inputMode === 'move') {
     lines.push(truncateVisible(`Move input: ${cleanText(state.moveInput || '')}_  (Enter: submit | Esc: cancel | e.g. 3 or 8/3 or bar/4 or 5/off)`, cols));
+    lines.push(truncateVisible(`v:view(${viewMode.toUpperCase()}) r:roll Enter:move m:type d/a/x:cube u:ref Esc:lobby q:quit`, cols));
   } else if (state.inputMode === 'chat') {
     const len = String(state.chatInput || '').length;
     const s = `Chat input: ${cleanText(state.chatInput || '')}_  (${len}/120 | Enter: send | Esc: unfocus)`;
     lines.push(truncateVisible(len > 120 && p.bad ? p.bad(s) : s, cols));
+    lines.push(truncateVisible(`v:view(${viewMode.toUpperCase()}) r:roll Enter:move m:type d/a/x:cube u:ref Esc:lobby q:quit`, cols));
   } else {
-    lines.push(truncateVisible('Mode: keys | Type 1-9 for move index, m for from/to, r to roll, Tab for chat', cols));
+    const cubeKeyHint = cView.enabled
+      ? (cView.myDecision
+        ? (cView.decision && cView.decision.revised ? 'd:preview a:approve x:withdraw' : 'd:preview a:accept x:decline')
+        : (cView.spectator ? 'spectator view' : 'd:double-preview (a/x off)'))
+      : 'd/a/x:cube';
+    lines.push(truncateVisible(`Mode: ${viewMode.toUpperCase()} | v:view 1-9/m:move ${cubeKeyHint} Tab:chat`, cols));
+    lines.push(truncateVisible(`v:view(${viewMode.toUpperCase()}) r:roll Enter:move m:type ${cubeKeyHint} u:ref Esc:lobby q:quit`, cols));
   }
-  lines.push(truncateVisible('r:roll Arrows:legal Enter:move m:type Tab:chat u:ref Esc:lobby t:theme q:quit', cols));
 
   return composeScreenGrid(lines, cols, rows, (typeof ascii !== "undefined" ? ascii : o.ascii));
 }
@@ -294,6 +1185,9 @@ function createBackgammonScreen(ctx, options = {}) {
   let _closed = false;
   let _actionBusy = false;
   let _chatTimer = null;
+  let _cubeTimer = null;
+  let _cubeExpiryTimer = null;
+  let _cubeExpiryRefetchedFor = null;
   let _lastChatFetchMs = 0;
   let unsubState = null;
 
@@ -305,9 +1199,19 @@ function createBackgammonScreen(ctx, options = {}) {
     supportsChat,
     chat: { messages: [], canSend: false, loaded: false, error: null },
     inputMode: 'none',
+    cubePreviewOpen: false,
+    cubeAnchorLocalMs: null,
+    cubeAnchorServerNow: null,
+    cubeAnchorGameId: null,
+    cubeBanner: null,
+    cubeBannerGameId: null,
+    cubeBannerCount: 0,
+    cubeEventKey: null,
+    cubeEventVersionsSeen: Object.create(null),
     moveInput: '',
     chatInput: '',
     selectedMove: 0,
+    viewMode: 'checkers',
     busy: false,
     statusLine: 'Initializing Backgammon...',
     lastError: null,
@@ -328,14 +1232,106 @@ function createBackgammonScreen(ctx, options = {}) {
     else if (state.selectedMove < 0 || state.selectedMove >= n) state.selectedMove = Math.max(0, Math.min(n - 1, state.selectedMove));
   }
 
+  function updateCubeClock(g) {
+    if (g && g.clockServerNow !== undefined && g.clockServerNow !== null && Number.isFinite(Number(g.clockServerNow))) {
+      if (g.clockServerNow !== state.cubeAnchorServerNow || (g.id && g.id !== state.cubeAnchorGameId)) {
+        state.cubeAnchorServerNow = g.clockServerNow;
+        state.cubeAnchorLocalMs = Date.now();
+        state.cubeAnchorGameId = g.id || state.gameId || null;
+      }
+    } else {
+      state.cubeAnchorLocalMs = null;
+      state.cubeAnchorServerNow = null;
+    }
+  }
+
+  function noteCubeEvent(g) {
+    if (!g || !g.cubeEvent || typeof g.cubeEvent !== 'object') return null;
+    const evVer = Number(g.cubeEvent.version);
+    if (!Number.isFinite(evVer)) return null;
+    const gid = String(g.id || state.gameId || '');
+    if (!state.cubeEventVersionsSeen || typeof state.cubeEventVersionsSeen !== 'object') state.cubeEventVersionsSeen = Object.create(null);
+    const prev = state.cubeEventVersionsSeen[gid];
+    if (prev !== undefined && evVer <= prev) return null;
+    state.cubeEventVersionsSeen[gid] = evVer;
+    state.cubeEventKey = gid + ':' + evVer;
+    const rArr = Array.isArray(g.cubeEvent.ratios) ? g.cubeEvent.ratios : (Array.isArray(g.cubeRatios) ? g.cubeRatios : null);
+    const rShort = rArr ? (rArr[0] === rArr[1] ? formatCubeRatio(rArr[0], true) : formatCubeRatios(rArr, true)) : '';
+    state.cubeBanner = ((g.cubeEvent.partial ? 'partial ' : '') + (rShort || 'cube') + '!').trim();
+    state.cubeBannerGameId = g.id || state.gameId || null;
+    state.cubeBannerCount = (Number(state.cubeBannerCount) || 0) + 1;
+    const ownerTxt = (g.cubeOwner === 0 || g.cubeOwner === 1) ? ' owner=seat ' + g.cubeOwner : '';
+    const msg = (g.cubeEvent.partial ? 'Cube partial raise! ' : 'Cube raised! ')
+      + (rArr ? 'ratios ' + formatCubeRatios(rArr, true) : '')
+      + ownerTxt + ' | v' + (g.version !== undefined ? g.version : '?');
+    return msg;
+  }
+
+  function clearCubeTickTimer() {
+    if (_cubeTimer) { clearInterval(_cubeTimer); _cubeTimer = null; }
+  }
+
+  function syncCubeTimer() {
+    if (_closed) { clearCubeTickTimer(); return; }
+    const g = currentGame();
+    const info = cubeViewInfo(g || {}, Date.now(), cubeAnchorForState(g, state));
+    const activePending = Boolean(g && g.status === 'active' && info.pendingOffer && info.remainingMs !== null && info.remainingMs > 0);
+    if (!activePending) { clearCubeTickTimer(); return; }
+    if (_cubeTimer) return;
+    _cubeTimer = setInterval(() => {
+      if (_closed) { clearCubeTickTimer(); return; }
+      const gg = currentGame();
+      if (!gg) { clearCubeTickTimer(); return; }
+      const ii = cubeViewInfo(gg, Date.now(), cubeAnchorForState(gg, state));
+      if (!ii.pendingOffer || ii.remainingMs === null || gg.status !== 'active') {
+        clearCubeTickTimer();
+        ctx.requestRender();
+        return;
+      }
+      ctx.requestRender();
+      if (ii.remainingMs <= 0) {
+
+        clearCubeTickTimer();
+        const dlKey = String(ii.deadlineMs);
+        if (_cubeExpiryRefetchedFor !== dlKey) {
+          _cubeExpiryRefetchedFor = dlKey;
+          if (_cubeExpiryTimer) clearTimeout(_cubeExpiryTimer);
+          _cubeExpiryTimer = setTimeout(() => {
+            _cubeExpiryTimer = null;
+            if (_closed || typeof handle.getState !== 'function') return;
+            Promise.resolve(handle.getState({ gameId: state.gameId || handle.gameId, forceUnbound: true })).then(r => {
+              if (_closed) return;
+              if (r && r.game) applyGame(r.game);
+              ctx.requestRender();
+            }).catch(() => {});
+          }, 700);
+          if (typeof _cubeExpiryTimer.unref === 'function') _cubeExpiryTimer.unref();
+        }
+      }
+    }, 250);
+    if (typeof _cubeTimer.unref === 'function') _cubeTimer.unref();
+  }
+
   function applyGame(g) {
     if (g && typeof g === 'object' && (Array.isArray(g.board) || g.id)) {
       state.game = g;
+      if (g.id) state.gameId = g.id;
       clampSelection();
     } else if (handle && handle.store && handle.store.game) {
       state.game = handle.store.game;
       clampSelection();
     }
+    const cur = currentGame();
+    updateCubeClock(cur);
+
+    if (state.cubePreviewOpen && cur) {
+      const vi = cubeViewInfo(cur, Date.now(), cubeAnchorForState(cur, state));
+      if (vi.pendingOffer || cur.status !== 'active') state.cubePreviewOpen = false;
+    }
+    const cel = noteCubeEvent(cur);
+    if (cel && !_actionBusy) state.statusLine = cel;
+    syncCubeTimer();
+    return { newCubeEvent: Boolean(cel), cubeEventMessage: cel || null };
   }
 
   async function refreshChat({ force = false } = {}) {
@@ -477,14 +1473,192 @@ function createBackgammonScreen(ctx, options = {}) {
     return r;
   }
 
+  function isCubeGame(g) {
+    return Boolean(g && g.cubeRules && typeof g.cubeRules === 'object');
+  }
+
+  function cubeAnchorMs(g) { return cubeAnchorForState(g, state); }
+
+  async function runCubeAction(kind, opts = {}) {
+    if (_closed) return { ok: false, error: 'screen_closed' };
+    const callOpts = (opts && typeof opts === 'object') ? opts : {};
+    const g0 = currentGame() || {};
+    const onCubeRules = isCubeGame(g0);
+
+    if (kind === 'double' && onCubeRules && (callOpts.quote === undefined || callOpts.quote === null || callOpts.quote === '')) {
+      return openCubePreview();
+    }
+
+    let verb = kind === 'double' ? 'Double' : (kind === 'accept' ? 'Accept' : 'Decline');
+    let busyMsg = kind === 'double' ? 'Offering double...' : (kind === 'accept' ? 'Accepting double...' : 'Declining double...');
+    let info = null;
+    if (onCubeRules && (kind === 'accept' || kind === 'decline')) {
+      info = cubeViewInfo(g0, Date.now(), cubeAnchorMs(g0));
+
+      if (!info.canRespond) {
+        state.statusLine = info.spectator
+          ? 'Cube response disabled: spectator view (public cubeProposal only).'
+          : (info.pendingOffer
+            ? 'Cube response disabled: cubeDecision.respond is false for your seat (waiting for other approvals).'
+            : 'Cube response disabled: no pending cubeDecision for your seat (respond=false).');
+        state.lastError = 'cube_respond_not_enabled';
+        ctx.requestRender();
+        return { ok: false, local: true, error: 'cube_respond_not_enabled', postsSent: 0, cubeDecision: info.decision, game: g0 };
+      }
+      if (info.decision && info.decision.revised) {
+        verb = kind === 'accept' ? 'Approve' : 'Withdraw';
+        busyMsg = kind === 'accept' ? 'Approving revised quote...' : 'Withdrawing from offer...';
+      }
+    }
+
+    const useCubeRespond = onCubeRules && kind !== 'double' && typeof handle.cubeRespond === 'function';
+    const fnName = kind === 'double' ? 'double' : (useCubeRespond ? 'cubeRespond' : (kind === 'accept' ? 'acceptDouble' : 'declineDouble'));
+    if (!handle || typeof handle[fnName] !== 'function') {
+      state.statusLine = `${verb} not supported by this handle.`;
+      state.lastError = 'cube_unsupported';
+      ctx.requestRender();
+      return { ok: false, error: 'cube_unsupported' };
+    }
+    if (_actionBusy) { state.statusLine = 'Action already in flight...'; ctx.requestRender(); return { ok: false, error: 'busy' }; }
+
+    const reqArgs = { version: callOpts.version !== undefined ? callOpts.version : g0.version };
+    if (callOpts.quote !== undefined) reqArgs.quote = callOpts.quote;
+
+    _actionBusy = true;
+    state.busy = true;
+    state.statusLine = busyMsg;
+    ctx.requestRender();
+    let r;
+    try {
+      r = useCubeRespond ? await handle.cubeRespond(kind === 'accept' ? 'accept' : 'decline', reqArgs) : await handle[fnName](reqArgs);
+    } catch (e) {
+      r = { ok: false, error: String((e && e.message) || e), raw: { error: String((e && e.message) || e) } };
+    } finally {
+      _actionBusy = false;
+      state.busy = false;
+    }
+    if (_closed) return r;
+    if (kind === 'double') state.cubePreviewOpen = false;
+    const ap = applyGame((r && (r.game || r.actionGame)) || null);
+    const g = currentGame() || {};
+    if (r && r.ok) {
+      const c = (r.cube && typeof r.cube === 'object' && r.cube.value !== undefined) ? r.cube : cubeState(g);
+      state.lastError = null;
+      if (!(ap && ap.newCubeEvent)) {
+        if (kind === 'decline' || g.status === 'finished') {
+          const winnerSeat = g.winner !== undefined && g.winner !== null ? g.winner : (g.winnerSeat !== undefined && g.winnerSeat !== null ? g.winnerSeat : null);
+          const netTxt = g.result && Array.isArray(g.result.net) ? ` | net=${JSON.stringify(g.result.net)}` : '';
+          state.statusLine = `Double declined: game ${g.status || 'finished'}${winnerSeat !== null && winnerSeat !== undefined ? ' | winner=' + cleanText(winnerSeat) : ''}${netTxt} | v${g.version ?? '?'}`;
+        } else if (kind === 'accept' && info && info.decision && info.decision.revised) {
+          state.statusLine = `Revised quote approved: cube=${c.value} owner=${cubeOwnerText(g, c)} | v${g.version ?? '?'}`;
+        } else {
+          const rTxt = onCubeRules && Array.isArray(g.cubeRatios) ? ` ratios=${formatCubeRatios(g.cubeRatios, true)}` : '';
+          state.statusLine = `${kind === 'double' ? 'Double offered' : 'Double accepted'}: cube=${c.value} owner=${cubeOwnerText(g, c)}${rTxt} | v${g.version ?? '?'}`;
+        }
+      }
+    } else {
+
+      state.statusLine = cubeErrorStatus(verb, r);
+      state.lastError = state.statusLine;
+    }
+    ctx.requestRender();
+    syncCubeTimer();
+    refreshChat({ force: false }).catch(() => {});
+    return r;
+  }
+
+  function openCubePreview() {
+    if (_closed) return Promise.resolve({ ok: false, error: 'screen_closed' });
+    const g = currentGame() || {};
+    const info = cubeViewInfo(g, Date.now(), cubeAnchorMs(g));
+    if (info.spectator) {
+      state.statusLine = 'Spectators cannot offer the cube (public cubeProposal only).';
+      state.lastError = 'spectator_cannot_offer';
+      ctx.requestRender();
+      return Promise.resolve({ ok: false, local: true, error: 'spectator_cannot_offer', postsSent: 0 });
+    }
+    if (!isCubeGame(g)) {
+
+      return runCubeAction('double');
+    }
+    if (info.pendingOffer) {
+      state.cubePreviewOpen = false;
+      state.statusLine = 'Offer already pending — respond with a/x only when cubeDecision.respond is true for your seat.';
+      ctx.requestRender();
+      return Promise.resolve({ ok: false, local: true, error: 'offer_already_pending', postsSent: 0 });
+    }
+    state.cubePreviewOpen = true;
+    state.lastError = null;
+    state.statusLine = 'Double preview: check add/ratios/pass/liability. y/Enter sends quote key; n/Esc cancels (sends nothing).';
+    syncCubeTimer();
+    ctx.requestRender();
+    return Promise.resolve({ ok: true, opened: true, postsSent: 0, preview: info.preview });
+  }
+
+  function cancelCubePreview() {
+    if (_closed) return { ok: false, error: 'screen_closed' };
+    state.cubePreviewOpen = false;
+    state.lastError = null;
+    state.statusLine = 'Double preview cancelled — nothing sent.';
+    ctx.requestRender();
+    return { ok: true, cancelled: true, postsSent: 0 };
+  }
+
+  async function confirmCubePreview() {
+    if (_closed) return { ok: false, error: 'screen_closed' };
+    if (!state.cubePreviewOpen) return { ok: false, local: true, error: 'cube_preview_not_open', postsSent: 0 };
+    const g = currentGame() || {};
+    const info = cubeViewInfo(g, Date.now(), cubeAnchorMs(g));
+    const p = info.preview;
+    if (info.spectator || !p || !p.canOffer || !p.key) {
+      state.cubePreviewOpen = false;
+      const why = info.spectator ? 'spectator view' : ((p && p.blocked) ? p.blocked : 'no quote key from server');
+      state.statusLine = `Double not sent: ${why} (no offer POST sent).`;
+      state.lastError = state.statusLine;
+      ctx.requestRender();
+      return { ok: false, local: true, error: 'cube_quote_unavailable', message: why, postsSent: 0 };
+    }
+
+    state.cubePreviewOpen = false;
+    return runCubeAction('double', { quote: p.key, version: g.version });
+  }
+
+  async function doDouble(opts = {}) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    if (o.quote !== undefined) return runCubeAction('double', { quote: o.quote, version: o.version });
+    if (o.openPreview !== false && isCubeGame(currentGame())) return openCubePreview();
+    return runCubeAction('double');
+  }
+  async function doAcceptDouble(opts = {}) { return runCubeAction('accept', opts); }
+  async function doDeclineDouble(opts = {}) { return runCubeAction('decline', opts); }
+  async function doCubeRespond(action, opts = {}) {
+    if (action !== 'accept' && action !== 'decline') return { ok: false, local: true, error: 'invalid_cube_action', postsSent: 0 };
+    return runCubeAction(action, opts);
+  }
+
+  function cycleViewMode() {
+    state.viewMode = nextBgViewMode(bgViewMode(state));
+    const label = state.viewMode === 'values' ? 'VALUES' : (state.viewMode === 'counts' ? 'COUNTS' : 'CHECKERS');
+    state.statusLine = `Board view: ${label}${state.viewMode === 'values' ? ' (v cycles CHECKERS -> VALUES -> COUNTS)' : ''}`;
+    ctx.requestRender();
+    return state.viewMode;
+  }
+
   async function joinGame() {
     if (_closed || typeof handle.join !== 'function') return { ok: false };
-    state.statusLine = 'Joining seat...';
+    const gj = currentGame() || {};
+    const ruleHint = isCubeGame(gj) ? ` (rules ${cubeRulesSummary(gj, true)})` : '';
+    state.statusLine = 'Joining seat' + ruleHint + '...';
     ctx.requestRender();
     try {
       const r = await handle.join(state.gameId);
-      applyGame(r && r.game);
-      state.statusLine = r && r.ok ? `Joined seat (seat=${state.game && state.game.seat}).` : `Join failed: ${(r && r.error) || 'error'}`;
+      const ap = applyGame(r && r.game);
+      if (!(ap && ap.newCubeEvent)) {
+        state.statusLine = r && r.ok
+          ? `Joined seat (seat=${state.game && state.game.seat}).${isCubeGame(state.game || {}) ? ' confirmCube echoed unchanged.' : ''}`
+          : `Join failed: ${(r && r.error) || 'error'}${r && r.raw && r.raw.message ? ' | ' + r.raw.message : ''}`;
+      }
+      state.lastError = r && r.ok ? null : ((r && r.error) || 'join_failed');
       ctx.requestRender();
       return r;
     } catch (e) {
@@ -494,15 +1668,29 @@ function createBackgammonScreen(ctx, options = {}) {
     }
   }
 
+  function celebrationStatusStillCurrent() {
+    const g = currentGame();
+    if (!g || !g.cubeEvent || !state.cubeEventKey) return false;
+    const curKey = String(g.id || state.gameId || '') + ':' + Number(g.cubeEvent.version);
+    return Boolean(curKey === state.cubeEventKey && state.statusLine && /Cube (partial raise|raised)!/.test(state.statusLine));
+  }
+
   async function refreshAll() {
     if (_closed) return;
+
+    const priorCelebrationStatus = celebrationStatusStillCurrent() ? state.statusLine : null;
     state.statusLine = 'Refreshing game state and chat...';
     ctx.requestRender();
     try {
       const r = await handle.getState({ gameId: state.gameId || handle.gameId, forceUnbound: true });
       if (r && r.ok) {
-        applyGame(r.game);
-        state.statusLine = `Refreshed v${state.game ? state.game.version : '?'} (${handle.syncLabel ? handle.syncLabel() : ''}).`;
+        const ap = applyGame(r.game);
+
+        if (!(ap && ap.newCubeEvent) && priorCelebrationStatus) {
+          state.statusLine = priorCelebrationStatus;
+        } else if (!(ap && ap.newCubeEvent) && !celebrationStatusStillCurrent()) {
+          state.statusLine = `Refreshed v${state.game ? state.game.version : '?'} (${handle.syncLabel ? handle.syncLabel() : ''}).`;
+        }
       } else {
         state.statusLine = `Refresh failed: ${(r && (r.error || r.message)) || 'error'}`;
       }
@@ -510,6 +1698,7 @@ function createBackgammonScreen(ctx, options = {}) {
       state.statusLine = 'Refresh error: ' + String((e && e.message) || e);
     }
     await refreshChat({ force: true });
+    syncCubeTimer();
     ctx.requestRender();
   }
 
@@ -525,12 +1714,17 @@ function createBackgammonScreen(ctx, options = {}) {
   async function close() {
     if (_closed) return;
     _closed = true;
+    state.cubePreviewOpen = false;
     if (_chatTimer) { clearInterval(_chatTimer); _chatTimer = null; }
+    if (_cubeTimer) { clearInterval(_cubeTimer); _cubeTimer = null; }
+    if (_cubeExpiryTimer) { clearTimeout(_cubeExpiryTimer); _cubeExpiryTimer = null; }
     if (typeof unsubState === 'function') { try { unsubState(); } catch (_) {} unsubState = null; }
     if (handle && options.ownsHandle !== false) {
       try { await handle.close('bg_screen_close'); } catch (_) {}
     }
   }
+
+  updateCubeClock(state.game);
 
   if (typeof handle.onState === 'function') {
     unsubState = handle.onState(() => {
@@ -549,9 +1743,18 @@ function createBackgammonScreen(ctx, options = {}) {
     state,
     handle,
     render,
-    isEditing: () => !_closed && state.inputMode !== 'none',
+    isEditing: () => !_closed && (state.inputMode !== 'none' || state.cubePreviewOpen),
     roll: doRoll,
     move: doMove,
+    double: doDouble,
+    acceptDouble: doAcceptDouble,
+    declineDouble: doDeclineDouble,
+    cubeRespond: doCubeRespond,
+    openCubePreview,
+    confirmCubePreview,
+    cancelCubePreview,
+    applyGame,
+    cycleViewMode,
     submitMoveInput,
     sendChat: sendChatNow,
     refreshChat,
@@ -569,9 +1772,13 @@ function createBackgammonScreen(ctx, options = {}) {
             applyGame(r && r.game);
             if (r && r.ok) {
               const g = currentGame() || {};
-              state.statusLine = g.status === 'waiting'
-                ? 'Waiting table — press J to join a seat (chip-free only) or watch.'
-                : `Loaded v${g.version} | ${bgTurnLabel(g)} | r:roll, m/type:move`;
+              if (!celebrationStatusStillCurrent()) {
+                state.statusLine = g.status === 'waiting'
+                  ? (isCubeGame(g)
+                    ? `Waiting table (cube rules: ${cubeRulesSummary(g, true)}) — J joins with confirmCube echo.`
+                    : 'Waiting table — press J to join a seat (chip-free only) or watch.')
+                  : `Loaded v${g.version} | ${bgTurnLabel(g)} | ${isCubeGame(g) ? 'd:double preview' : 'r:roll, m/type:move'}`;
+              }
             } else {
               state.statusLine = `Load warning: ${(r && (r.message || r.error)) || 'state_fetch_failed'} (showing cached state if any)`;
             }
@@ -580,6 +1787,7 @@ function createBackgammonScreen(ctx, options = {}) {
           }
           await refreshChat({ force: true });
         }
+        syncCubeTimer();
         ctx.requestRender();
       })().catch(() => {});
 
@@ -592,13 +1800,27 @@ function createBackgammonScreen(ctx, options = {}) {
       }
     },
     onResume() {
+      syncCubeTimer();
       refreshChat({ force: true }).catch(() => {});
       ctx.requestRender();
     },
-    onLeave() {},
+    onLeave() { clearCubeTickTimer(); },
     close,
     async handleKey(ev) {
       if (_closed || !ev) return;
+
+      if (state.cubePreviewOpen) {
+        if (ev.name === 'esc') { cancelCubePreview(); return; }
+        if (ev.name === 'enter' || ev.name === 'return') { await confirmCubePreview(); return; }
+        if (ev.name === 'char' && ev.ch) {
+          if (ev.ch === 'n' || ev.ch === 'N') { cancelCubePreview(); return; }
+          if (ev.ch === 'y' || ev.ch === 'Y') { await confirmCubePreview(); return; }
+        }
+        if (ev.name === 'y') { await confirmCubePreview(); return; }
+        if (ev.name === 'n') { cancelCubePreview(); return; }
+        ctx.requestRender();
+        return;
+      }
       if (ev.type === 'paste') {
         const txt = String(ev.text || '').replace(/[\u0000-\u001f\u007f]/g, ' ');
         if (state.inputMode === 'move') state.moveInput = (state.moveInput + txt).slice(0, 60);
@@ -658,6 +1880,10 @@ function createBackgammonScreen(ctx, options = {}) {
       if (ev.name === 'char' && ev.ch) {
         const c = ev.ch;
         if (c === 'r' || c === 'R') { await doRoll(); return; }
+        if (c === 'd' || c === 'D') { await doDouble(); return; }
+        if (c === 'a' || c === 'A') { await doAcceptDouble(); return; }
+        if (c === 'x' || c === 'X') { await doDeclineDouble(); return; }
+        if (c === 'v' || c === 'V') { cycleViewMode(); return; }
         if (c === 'm' || c === ':') { state.inputMode = 'move'; state.moveInput = ''; ctx.requestRender(); return; }
         if (/^[0-9]$/.test(c)) { state.inputMode = 'move'; state.moveInput = c; ctx.requestRender(); return; }
         if (c === 't') { if (ctx.cycleTheme) ctx.cycleTheme(); return; }
@@ -684,4 +1910,13 @@ module.exports = {
   renderBackgammon,
   createBackgammonScreen,
   bgTurnLabel,
+  cubeLineText,
+  cubeOwnerText,
+  cubeRulesSummary,
+  cubePreviewPanelLines,
+  cubeOfferPanelLines,
+  bgViewMode,
+  nextBgViewMode,
+  deriveBgValues,
+  boardInnerLines,
 };

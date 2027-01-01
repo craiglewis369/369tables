@@ -8,7 +8,7 @@ const {
   PushConnection,
 } = require('./client-core/index.cjs');
 
-const LOCAL_DEV_ORIGIN = 'http://127.0.0.1:3701';
+const STAGING_ORIGIN = 'http://127.0.0.1:3701';
 const SOCIAL_BASE = '/api/369tables/social';
 const DM_REQUEST_ID_RE = /^[-\w]{8,100}$/;
 const DM_MAX_LEN = 4000;
@@ -152,7 +152,7 @@ function dmPacingInfo(lastSentAtMs, now = Date.now(), minIntervalMs = RECOMMENDE
 
 class SocialClient extends EventEmitter {
   constructor({
-    baseUrl = LOCAL_DEV_ORIGIN,
+    baseUrl = STAGING_ORIGIN,
     cookieFile = null,
     core = null,
     transport = null,
@@ -168,8 +168,8 @@ class SocialClient extends EventEmitter {
     super();
 
     const origin = new URL(baseUrl).origin;
-    if (origin !== LOCAL_DEV_ORIGIN) {
-      throw new Error(`SocialClient is local-dev-only: baseUrl must be ${LOCAL_DEV_ORIGIN} (got ${origin})`);
+    if (origin !== STAGING_ORIGIN) {
+      throw new Error(`SocialClient BUILD RUN 2 is staging-only: baseUrl must be ${STAGING_ORIGIN} (got ${origin})`);
     }
     this.baseUrl = origin;
 
@@ -206,8 +206,8 @@ class SocialClient extends EventEmitter {
 
     if (this.transport.baseUrl) {
       const tOrigin = new URL(this.transport.baseUrl).origin;
-      if (tOrigin !== LOCAL_DEV_ORIGIN) {
-        throw new Error(`SocialClient transport guard: transport baseUrl ${tOrigin} != local dev ${LOCAL_DEV_ORIGIN}`);
+      if (tOrigin !== STAGING_ORIGIN) {
+        throw new Error(`SocialClient transport guard: transport baseUrl ${tOrigin} != staging ${STAGING_ORIGIN}`);
       }
     }
 
@@ -930,7 +930,7 @@ class SocialClient extends EventEmitter {
 
 module.exports = {
   SocialClient,
-  LOCAL_DEV_ORIGIN,
+  STAGING_ORIGIN,
   SOCIAL_BASE,
   DM_REQUEST_ID_RE,
   DM_MAX_LEN,

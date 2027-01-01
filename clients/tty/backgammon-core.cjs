@@ -9,7 +9,7 @@ const {
   BindingLedger,
 } = require('./client-core/index.cjs');
 
-const LOCAL_DEV_ORIGIN = 'http://127.0.0.1:3701';
+const STAGING_ORIGIN = 'http://127.0.0.1:3701';
 const REQUEST_ID_RE = /^[a-zA-Z0-9_-]{16,100}$/;
 const APPLIED_BY_LEDGER_EVENT = Symbol('bgClientAppliedByLedgerBoundEvent');
 
@@ -50,7 +50,7 @@ function reviewActiveMs(g, nowMs = Date.now()) {
 
 class BackgammonClient extends EventEmitter {
   constructor({
-    baseUrl = LOCAL_DEV_ORIGIN,
+    baseUrl = STAGING_ORIGIN,
     cookieFile = null,
     core = null,
     transport = null,
@@ -75,8 +75,8 @@ class BackgammonClient extends EventEmitter {
     super();
 
     const origin = new URL(baseUrl).origin;
-    if (origin !== LOCAL_DEV_ORIGIN) {
-      throw new Error(`BackgammonClient is local-dev-only: baseUrl must be ${LOCAL_DEV_ORIGIN} (got ${origin})`);
+    if (origin !== STAGING_ORIGIN) {
+      throw new Error(`BackgammonClient BUILD RUN 1 is staging-only: baseUrl must be ${STAGING_ORIGIN} (got ${origin})`);
     }
     this.baseUrl = origin;
     this.random = random;
@@ -115,8 +115,8 @@ class BackgammonClient extends EventEmitter {
 
     if (this.transport.baseUrl) {
       const tOrigin = new URL(this.transport.baseUrl).origin;
-      if (tOrigin !== LOCAL_DEV_ORIGIN) {
-        throw new Error(`BackgammonClient transport guard: transport baseUrl ${tOrigin} != local dev ${LOCAL_DEV_ORIGIN}`);
+      if (tOrigin !== STAGING_ORIGIN) {
+        throw new Error(`BackgammonClient transport guard: transport baseUrl ${tOrigin} != staging ${STAGING_ORIGIN}`);
       }
     }
 
@@ -578,25 +578,22 @@ class BackgammonClient extends EventEmitter {
   }
 
   async createPracticeVsBot(opts = {}) {
-    if (this._closed) return { ok: false, error: 'client_closed' };
-    if (opts.buyIn !== undefined && Number(opts.buyIn) !== 0) {
-      return { ok: false, error: 'buy_in_not_allowed_in_run_1', message: 'createPracticeVsBot hard-locks buyIn: 0 (practice, zero chips)' };
-    }
-    const requestId = opts.requestId || makeRequestId();
-    if (typeof requestId !== 'string' || !REQUEST_ID_RE.test(requestId)) {
-      return { ok: false, error: 'invalid_request_id', message: 'requestId must match /^[a-zA-Z0-9_-]{16,100}$/' };
-    }
+    return this._createInternal({ ...opts, mode: 'practice', bot: true, freePlay: true, lockZeroBuyIn: true }, 'createPracticeVsBot');
+  }
 
-    const body = {
-      requestId,
-      mode: 'practice',
-      bot: true,
-      buyIn: 0,
-      freePlay: true,
-      confirmBuyIn: 0,
-      turnLimit: 0,
-    };
-    if (opts.botId !== undefined) body.botId = opts.botId;
+  async create(opts = {}) {
+    return this._createInternal({ ...opts }, 'create');
+  }
+
+  async createPractice(opts = {}) {
+    return this._createInternal({ ...opts, mode: 'practice', bot: opts.bot === true, freePlay: true }, 'createPractice');
+  }
+
+  async _createInternal(opts = {}, callerLabel = 'create') {
+    if (this._closed) return { ok: false, error: 'client_closed' };
+    const built = buildBackgammonCreateBody(opts, makeRequestId(), callerLabel);
+    if (!built.ok) return { ...built, local: true, status: 0 };
+    const { body, requestId } = built;
 
     let res;
     try {
@@ -608,7 +605,7 @@ class BackgammonClient extends EventEmitter {
     this._handleAuthStatus(res.status);
     const j = typeof res.json === 'function' ? res.json() : null;
     if (res.status !== 200 || !j || !j.ok || !j.game) {
-      return { ok: false, status: res.status, error: (j && j.error) || 'create_failed', body: (j && j.message) || null, requestId };
+      return { ok: false, status: res.status, error: (j && j.error) || 'create_failed', message: (j && j.message) || null, body: (j && j.message) || null, raw: j || null, requestId };
     }
 
     const game = j.game;
@@ -631,14 +628,65 @@ class BackgammonClient extends EventEmitter {
       ok: true,
       gameId: game.id,
       requestId,
+      bodySent: body,
       game: this.store.game,
       createdGame: game,
       buyIn: game.buyIn,
       mode: game.mode,
       freePlay: game.freePlay,
+      cubeRules: game.cubeRules || null,
       bind: bindOut,
       boundVerified: Boolean(bindOut && bindOut.verified),
     };
+  }
+
+  async join(gameIdOrOpts = null, maybeOpts = {}) {
+    const opts = (gameIdOrOpts && typeof gameIdOrOpts === 'object') ? { ...gameIdOrOpts } : { ...(maybeOpts || {}) };
+    const gameId = (typeof gameIdOrOpts === 'string' && gameIdOrOpts) || opts.gameId || this.gameId;
+    if (!gameId) return { ok: false, error: 'no_game_id', local: true, status: 0 };
+    if (this._closed) return { ok: false, error: 'client_closed', local: true, status: 0 };
+    if (this.store.gameId !== gameId) this._resetStoreForNewGame(gameId);
+    this.gameId = gameId;
+    this.store.gameId = gameId;
+
+    const r = await this._runAction('join', (view, version) => {
+      if (!view || view.id !== gameId) {
+        return { localReject: { ok: false, error: 'join_state_fetch_failed', local: true, status: 0 } };
+      }
+      const body = {
+        version,
+        confirmBuyIn: opts.confirmBuyIn !== undefined ? opts.confirmBuyIn : (view.freePlay ? 0 : view.buyIn),
+        confirmCrapsStake: opts.confirmCrapsStake !== undefined
+          ? opts.confirmCrapsStake
+          : (view.craps && Number.isInteger(view.craps.stake) ? view.craps.stake : 0),
+      };
+
+      if (opts.confirmCube !== undefined) {
+        body.confirmCube = opts.confirmCube === null ? null : JSON.parse(JSON.stringify(opts.confirmCube));
+      } else if (view.cubeRules !== undefined && view.cubeRules !== null) {
+        body.confirmCube = JSON.parse(JSON.stringify(view.cubeRules));
+      }
+      return { body };
+    }, opts);
+
+    let refreshedAfter409 = false;
+    if (!r.ok && r.status === 409) {
+      try { await this.getState({ gameId, forceUnbound: true, source: 'join_409_refresh' }); refreshedAfter409 = true; } catch (_) {}
+    }
+    const game = refreshedAfter409 ? (this.store.game || r.game) : (r.game || this.store.game);
+    return { ...r, game, refreshedAfter409, cubeRules: (game && game.cubeRules) || null };
+  }
+
+  async resign(opts = {}) {
+    const r = await this._runAction('resign', (view, version) => ({ body: { version } }), opts);
+    if (!r.ok && r.status === 409) { try { await this.getState({ gameId: opts.gameId || this.gameId, forceUnbound: true }); } catch (_) {} }
+    return { ...r, game: this.store.game || r.game };
+  }
+
+  async cancel(opts = {}) {
+    const r = await this._runAction('cancel', (view, version) => ({ body: { version } }), opts);
+    if (!r.ok && r.status === 409) { try { await this.getState({ gameId: opts.gameId || this.gameId, forceUnbound: true }); } catch (_) {} }
+    return { ...r, game: this.store.game || r.game };
   }
 
   _resetStoreForNewGame(gameId) {
@@ -704,6 +752,70 @@ class BackgammonClient extends EventEmitter {
 
   async moveFirst(opts = {}) {
     return this.move(null, { ...opts, first: true });
+  }
+
+  _cubeAction(action, opts = {}) {
+    const callOpts = { ...(opts || {}) };
+    const requestId = callOpts.requestId || makeRequestId();
+    if (typeof requestId !== 'string' || !REQUEST_ID_RE.test(requestId)) {
+      return Promise.resolve({ ok: false, error: 'invalid_request_id', message: 'requestId must match /^[a-zA-Z0-9_-]{16,100}$/', local: true, status: 0 });
+    }
+    delete callOpts.requestId;
+    return this._runAction(action, (view, version) => {
+      if (action === 'double' && view && view.cubeRules && (callOpts.quote === undefined || callOpts.quote === null || callOpts.quote === '')) {
+        return {
+          localReject: {
+            ok: false,
+            error: 'quote_required',
+            message: 'Cube game double requires explicit quote: cubePreview.key confirmed by the user (no auto-confirm).',
+            local: true,
+            status: 0,
+            preview: cubePreviewInfo(view),
+          },
+        };
+      }
+      const body = { version, requestId };
+      if (callOpts.extraBody && typeof callOpts.extraBody === 'object') Object.assign(body, callOpts.extraBody);
+      body.version = version;
+      body.requestId = requestId;
+      if (callOpts.quote !== undefined) body.quote = callOpts.quote;
+      return { body };
+    }, callOpts).then(async (r) => {
+      let refreshedAfter409 = false;
+      if (!r.ok && (r.status === 409 || (r.status === undefined && CUBE_409_REFRESH_ERRORS.has(r.error)))) {
+        try {
+          await this.getState({ gameId: r.game && r.game.id ? r.game.id : (callOpts.gameId || this.gameId), forceUnbound: true, source: action + '_cube_409_refresh' });
+          refreshedAfter409 = true;
+        } catch (_) {}
+      }
+      const game = refreshedAfter409 ? (this.store.game || r.game) : (r.game || (this.store && this.store.game));
+      return {
+        ...r,
+        game,
+        refreshedAfter409,
+        requestId,
+        cube: cubeState(game),
+      };
+    });
+  }
+
+  async double(opts = {}) {
+    return this._cubeAction('double', opts);
+  }
+
+  async acceptDouble(opts = {}) {
+    return this._cubeAction('accept', opts);
+  }
+
+  async declineDouble(opts = {}) {
+    return this._cubeAction('decline', opts);
+  }
+
+  async cubeRespond(action, opts = {}) {
+    if (action !== 'accept' && action !== 'decline') {
+      return { ok: false, error: 'invalid_cube_action', message: "action must be 'accept' or 'decline' (server route names)", local: true, status: 0 };
+    }
+    return this._cubeAction(action, opts);
   }
 
   async _runAction(action, buildPayload, opts = {}) {
@@ -1165,10 +1277,370 @@ class BackgammonClient extends EventEmitter {
   dispose(reason) { return this.close(reason || 'dispose'); }
 }
 
+const DEFAULT_PRACTICE_CUBE_RULES = Object.freeze({
+  limit: 4,
+  first: 'both',
+  funds: 'partial',
+  timeout: 'cancel',
+  seconds: 30,
+  pause: 60,
+  minimum: 1,
+  unit: 'chips',
+});
+
+function defaultPracticeCubeRules() {
+  return { ...DEFAULT_PRACTICE_CUBE_RULES };
+}
+
+const PRACTICE_PLAYABLE_CUBE_RULES = Object.freeze({
+  limit: 4,
+  first: 'opening',
+  funds: 'partial',
+  timeout: 'cancel',
+  seconds: 30,
+  pause: 60,
+  minimum: 1,
+  unit: 'chips',
+});
+
+function defaultPracticePlayableCubeRules() {
+  return { ...PRACTICE_PLAYABLE_CUBE_RULES };
+}
+
+const CUBE_409_REFRESH_ERRORS = new Set([
+  'stale_game', 'review_cube_quote', 'cannot_double', 'no_double_offer', 'cube_offer_expired', 'turn_timer_expired',
+]);
+
+function isPlainObj(v) { return Boolean(v) && typeof v === 'object' && !Array.isArray(v); }
+function cloneJson(v) { return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); }
+
+function normalizeCubeRulesParam(cubeRules) {
+  if (cubeRules === undefined) return { kind: 'omit' };
+  if (cubeRules === null || cubeRules === 'off') return { kind: 'value', value: null };
+  if (isPlainObj(cubeRules)) return { kind: 'value', value: cloneJson(cubeRules) };
+  return { kind: 'invalid' };
+}
+
+function buildBackgammonCreateBody(opts = {}, defaultRequestId = makeRequestId(), callerLabel = 'create') {
+  const o = opts || {};
+  if (o.lockZeroBuyIn && o.buyIn !== undefined && Number(o.buyIn) !== 0) {
+    return {
+      ok: false,
+      error: 'buy_in_not_allowed_in_run_1',
+      message: callerLabel + ' hard-locks buyIn: 0 (practice, zero chips); pass cubeStake for a simulated cube stake',
+    };
+  }
+  const requestId = o.requestId || defaultRequestId;
+  if (typeof requestId !== 'string' || !REQUEST_ID_RE.test(requestId)) {
+    return { ok: false, error: 'invalid_request_id', message: 'requestId must match /^[a-zA-Z0-9_-]{16,100}$/' };
+  }
+  const cubeNorm = normalizeCubeRulesParam(o.cubeRules);
+  if (cubeNorm.kind === 'invalid') {
+    return { ok: false, error: 'invalid_cube_rules_param', message: 'cubeRules must be undefined (legacy default), null (off), or a rules object' };
+  }
+  const mode = o.mode || 'practice';
+  const freePlay = mode === 'practice' ? true : Boolean(o.freePlay);
+  const body = {
+    requestId,
+    mode,
+    bot: Boolean(o.bot),
+    buyIn: 0,
+    freePlay,
+    confirmBuyIn: 0,
+    turnLimit: o.turnLimit !== undefined ? (Number(o.turnLimit) || 0) : 0,
+  };
+  if (cubeNorm.kind === 'value') body.cubeRules = cubeNorm.value;
+
+  if (mode === 'practice') {
+    body.freePlay = true;
+    body.confirmBuyIn = 0;
+    if (cubeNorm.kind === 'value' && isPlainObj(cubeNorm.value)) {
+
+      body.buyIn = (Number.isSafeInteger(o.cubeStake) && o.cubeStake > 0)
+        ? o.cubeStake
+        : ((o.lockZeroBuyIn ? false : (Number.isSafeInteger(o.buyIn) && o.buyIn > 0)) ? o.buyIn : 100);
+    } else {
+      body.buyIn = o.lockZeroBuyIn ? 0 : (o.buyIn !== undefined ? o.buyIn : 0);
+    }
+  } else {
+    body.buyIn = o.buyIn;
+    if (!Number.isSafeInteger(body.buyIn) || body.buyIn < 1) {
+      return { ok: false, error: 'invalid_buy_in', message: 'Non-practice create requires positive integer buyIn' };
+    }
+    if (o.confirmBuyIn !== undefined) body.confirmBuyIn = o.confirmBuyIn;
+    else if (mode === 'traditional') {
+      const cubeLimit = cubeNorm.kind === 'omit' && o.cubeLimit !== undefined ? Number(o.cubeLimit) : 1;
+      body.confirmBuyIn = body.buyIn * cubeLimit * 3;
+      if (cubeNorm.kind === 'omit' && o.cubeLimit !== undefined) body.cubeLimit = o.cubeLimit;
+    } else if (mode === 'casino' && Array.isArray(o.checkerValues) && o.checkerValues.length === 4) {
+      body.confirmBuyIn = [2, 5, 3, 5].reduce((sum, n, i) => sum + n * Number(o.checkerValues[i] || 0), 0);
+    } else {
+      body.confirmBuyIn = body.buyIn;
+    }
+  }
+
+  for (const k of ['checkerValues', 'crapsStake', 'private', 'theme', 'botId', 'invitedPlayer', 'invitedUsers']) {
+    if (o[k] !== undefined) body[k] = o[k];
+  }
+  if (cubeNorm.kind === 'omit' && mode === 'traditional' && o.cubeLimit !== undefined && body.cubeLimit === undefined) {
+    body.cubeLimit = o.cubeLimit;
+  }
+  return { ok: true, body, requestId };
+}
+
+function numOrNull(v) {
+  return v !== undefined && v !== null && Number.isFinite(Number(v)) ? Number(v) : null;
+}
+function arr2(v) {
+  return Array.isArray(v) ? [v[0], v[1]] : null;
+}
+
+function parseCubeAccount(a) {
+  if (!isPlainObj(a)) return null;
+  return {
+    net: numOrNull(a.net) !== null ? numOrNull(a.net) : 0,
+    liability: numOrNull(a.liability) !== null ? numOrNull(a.liability) : 0,
+    funded: numOrNull(a.funded),
+    stake: numOrNull(a.stake),
+  };
+}
+
+function parseCubeEvent(ev) {
+  if (!isPlainObj(ev)) return null;
+  const version = numOrNull(ev.version);
+  if (version === null) return null;
+  return { version, partial: Boolean(ev.partial), ratios: arr2(ev.ratios) };
+}
+
+function cubePreviewInfo(g) {
+  if (!g || !isPlainObj(g.cubePreview)) return null;
+  const p = g.cubePreview;
+  const seat = (g.seat === 0 || g.seat === 1) ? g.seat : -1;
+  const add = arr2(p.add);
+  const account = parseCubeAccount(g.cubeAccount);
+  const key = typeof p.key === 'string' && p.key.length > 0 ? p.key : null;
+  const blocked = typeof p.blocked === 'string' ? p.blocked : (p.blocked ? String(p.blocked) : null);
+  const youAdd = add && seat >= 0 ? add[seat] : null;
+  const liabilityNow = account ? account.liability : null;
+  return {
+    key,
+    canOffer: Boolean(key && !blocked),
+    blocked,
+    add,
+    ratios: arr2(p.ratios),
+    partial: Boolean(p.partial),
+    forced: Boolean(p.forced),
+    pass: numOrNull(p.pass),
+    seat,
+    youAdd,
+    opponentAdd: add && seat >= 0 ? add[1 - seat] : null,
+    liabilityNow,
+    liabilityAfter: liabilityNow !== null && youAdd !== null ? liabilityNow + youAdd : null,
+  };
+}
+
+function cubeDecisionInfo(g) {
+  if (!g || !isPlainObj(g.cubeDecision)) return null;
+  const d = g.cubeDecision;
+  const seat = (g.seat === 0 || g.seat === 1) ? g.seat : -1;
+  const add = arr2(d.add);
+  const account = parseCubeAccount(g.cubeAccount);
+  const youAdd = add && seat >= 0 ? add[seat] : null;
+  const liabilityNow = account ? account.liability : null;
+  const offeredBySeat = (g.doubleOffer === 0 || g.doubleOffer === 1) ? g.doubleOffer : null;
+  return {
+    respond: d.respond === true,
+    revised: Boolean(d.revised),
+    forced: Boolean(d.forced),
+    partial: Boolean(d.partial),
+    add,
+    ratios: arr2(d.ratios),
+    pass: numOrNull(d.pass),
+    seat,
+    youAdd,
+    opponentAdd: add && seat >= 0 ? add[1 - seat] : null,
+    liabilityNow,
+    liabilityAfter: liabilityNow !== null && youAdd !== null ? liabilityNow + youAdd : null,
+    isOfferer: seat >= 0 && offeredBySeat !== null && seat === offeredBySeat,
+  };
+}
+
+function cubeDeadlineRemainingMs(g, localNowMs = Date.now(), anchorLocalMs = null) {
+  if (!g || g.cubeDeadline === undefined || g.cubeDeadline === null) return null;
+  const dl = Number(g.cubeDeadline);
+  if (!Number.isFinite(dl)) return null;
+  const srvNow = numOrNull(g.clockServerNow);
+  const base = srvNow !== null ? (dl - srvNow) : (dl - localNowMs);
+  const elapsed = anchorLocalMs !== null && Number.isFinite(Number(anchorLocalMs))
+    ? Math.max(0, localNowMs - Number(anchorLocalMs))
+    : 0;
+  return Math.max(0, base - elapsed);
+}
+
+function formatCubeRatio(n, ascii = true) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return '?';
+  const s = Number.isInteger(v) ? String(v) : String(Number(v.toFixed(6)));
+  return s + (ascii ? 'x' : '×');
+}
+
+function formatCubeRatios(ratios, ascii = true, labels = null) {
+  if (!Array.isArray(ratios) || ratios.length < 2) return ascii ? 'n/a' : 'n/a';
+  const l0 = labels ? labels[0] : 's0';
+  const l1 = labels ? labels[1] : 's1';
+  if (ratios[0] === ratios[1]) return formatCubeRatio(ratios[0], ascii) + ` (${l0}=${l1})`;
+  return `${l0}=${formatCubeRatio(ratios[0], ascii)} ${l1}=${formatCubeRatio(ratios[1], ascii)}`;
+}
+
+function cubeViewInfo(g, localNowMs = Date.now(), anchorLocalMs = null) {
+  const game = isPlainObj(g) ? g : {};
+  const seat = (game.seat === 0 || game.seat === 1) ? game.seat : -1;
+  const spectator = game.spectator === true || seat < 0;
+  const enabled = isPlainObj(game.cubeRules);
+  const c = cubeState(game);
+  const offeredBy = (game.doubleOffer === 0 || game.doubleOffer === 1)
+    ? game.doubleOffer
+    : (enabled ? null : c.offeredBySeat);
+  const pendingOffer = enabled ? game.doubleOffer !== null && game.doubleOffer !== undefined : c.pendingOffer;
+  const decision = (!spectator && enabled) ? cubeDecisionInfo(game) : null;
+  const preview = (!spectator && enabled) ? cubePreviewInfo(game) : null;
+  let myDecision = false;
+  if (!spectator) {
+    if (enabled) myDecision = Boolean(pendingOffer && decision && decision.respond === true);
+    else myDecision = Boolean(c.pendingOffer && offeredBy !== null && offeredBy !== seat);
+  }
+  return {
+    enabled,
+    spectator,
+    seat,
+    rules: enabled ? game.cubeRules : null,
+    limit: numOrNull(game.cubeLimit) || (enabled ? numOrNull(game.cubeRules.limit) : null),
+    value: c.value,
+    owner: c.ownerSeat,
+    ownerSeat: c.ownerSeat,
+    ratios: c.ratios,
+    pendingOffer,
+    offeredBy,
+    decision,
+    preview,
+    proposal: spectator && Array.isArray(game.cubeProposal) ? arr2(game.cubeProposal) : null,
+    canOffer: Boolean(!spectator && preview && preview.canOffer),
+    canRespond: myDecision,
+    myDecision,
+    deadlineMs: c.deadline,
+    clockServerNow: c.clockServerNow,
+    remainingMs: cubeDeadlineRemainingMs(game, localNowMs, anchorLocalMs),
+    timeoutPolicy: enabled && game.cubeRules ? game.cubeRules.timeout : null,
+    account: spectator ? null : parseCubeAccount(game.cubeAccount),
+    resultNet: (!spectator && Array.isArray(game.result && game.result.net)) ? arr2(game.result.net) : null,
+    resultReason: (!spectator && game.result && typeof game.result.reason === 'string') ? game.result.reason : null,
+    event: parseCubeEvent(game.cubeEvent),
+    freePlay: Boolean(game.freePlay),
+  };
+}
+
+function cubeState(g) {
+  const emptyExtra = {
+    cubeRules: null, cubeEnabled: false, cubeLimit: null, ratios: null,
+    preview: null, decision: null, proposal: null,
+    deadline: null, clockServerNow: null, account: null, event: null, resultNet: null,
+  };
+  if (!g || typeof g !== 'object') {
+    return { value: 1, owner: null, ownerSeat: null, pendingOffer: false, offer: null, offeredBy: null, offeredBySeat: null, offeredTo: null, rawOffer: null, ...emptyExtra };
+  }
+  let value = 1;
+  let owner = null;
+  if (typeof g.cube === 'number' && Number.isFinite(g.cube) && g.cube > 0) value = g.cube;
+  else if (g.cube && typeof g.cube === 'object') {
+    if (Number(g.cube.value) > 0) value = Number(g.cube.value);
+    if (g.cube.owner !== undefined) owner = g.cube.owner;
+    else if (g.cube.ownerSeat !== undefined) owner = g.cube.ownerSeat;
+    else if (g.cube.by !== undefined) owner = g.cube.by;
+  } else if (Number(g.cubeValue) > 0) value = Number(g.cubeValue);
+  if (owner === null || owner === undefined) {
+    if (g.cubeOwner !== undefined && g.cubeOwner !== null) owner = g.cubeOwner;
+    else if (g.cubeOwnerSeat !== undefined && g.cubeOwnerSeat !== null) owner = g.cubeOwnerSeat;
+    else if (g.doublingCube && typeof g.doublingCube === 'object' && g.doublingCube.owner !== undefined) owner = g.doublingCube.owner;
+  }
+  if (typeof owner === 'string' && owner !== '' && (owner === '0' || owner === '1')) owner = Number(owner);
+  const ownerSeat = owner === 0 || owner === 1 ? owner : null;
+
+  const rawOffer = g.cubeOffer != null ? g.cubeOffer : (g.doubleOffer != null ? g.doubleOffer : null);
+  let offeredBySeat = null;
+  let offerValue = value * 2;
+  if (rawOffer !== null && rawOffer !== false) {
+    if (typeof rawOffer === 'number' && (rawOffer === 0 || rawOffer === 1)) offeredBySeat = rawOffer;
+    else if (typeof rawOffer === 'object') {
+      const by = rawOffer.by !== undefined ? rawOffer.by : (rawOffer.offeredBy !== undefined ? rawOffer.offeredBy : (rawOffer.seat !== undefined ? rawOffer.seat : (rawOffer.from !== undefined ? rawOffer.from : rawOffer.fromSeat)));
+      if (by === 0 || by === 1 || by === '0' || by === '1') offeredBySeat = Number(by);
+      if (Number(rawOffer.value) > 0) offerValue = Number(rawOffer.value);
+      else if (Number(rawOffer.cube) > 0) offerValue = Number(rawOffer.cube);
+      else if (Number(rawOffer.to) > 0) offerValue = Number(rawOffer.to);
+    }
+    if (offeredBySeat === null) {
+      if (g.doubleOfferBy === 0 || g.doubleOfferBy === 1) offeredBySeat = g.doubleOfferBy;
+      else if (g.cubeOfferBy === 0 || g.cubeOfferBy === 1) offeredBySeat = g.cubeOfferBy;
+      else if (g.offeredBy === 0 || g.offeredBy === 1) offeredBySeat = g.offeredBy;
+    }
+  }
+  const pendingOffer = rawOffer !== null && rawOffer !== false;
+  const offeredTo = pendingOffer && offeredBySeat !== null ? (offeredBySeat === 0 ? 1 : 0) : null;
+  const cubeRules = isPlainObj(g.cubeRules) ? g.cubeRules : null;
+  return {
+    value,
+    owner,
+    ownerSeat,
+    pendingOffer,
+    offer: pendingOffer ? { by: offeredBySeat, offeredBy: offeredBySeat, value: offerValue } : null,
+    offeredBy: offeredBySeat,
+    offeredBySeat,
+    offeredTo,
+    rawOffer: pendingOffer ? rawOffer : null,
+    cubeRules,
+    cubeEnabled: Boolean(cubeRules),
+    cubeLimit: numOrNull(g.cubeLimit) !== null ? numOrNull(g.cubeLimit) : (cubeRules ? numOrNull(cubeRules.limit) : null),
+    ratios: arr2(g.cubeRatios),
+    preview: cubePreviewInfo(g),
+    decision: cubeDecisionInfo(g),
+    proposal: Array.isArray(g.cubeProposal) ? arr2(g.cubeProposal) : null,
+    deadline: numOrNull(g.cubeDeadline),
+    clockServerNow: numOrNull(g.clockServerNow),
+    account: parseCubeAccount(g.cubeAccount),
+    event: parseCubeEvent(g.cubeEvent),
+    resultNet: Array.isArray(g.result && g.result.net) ? arr2(g.result.net) : null,
+  };
+}
+
+function cubeOfferedToMe(g) {
+  if (!g || typeof g !== 'object') return false;
+
+  if (g.cubeRules && typeof g.cubeRules === 'object') {
+    if (g.spectator === true || (g.seat !== 0 && g.seat !== 1)) return false;
+    return Boolean(g.cubeDecision && g.cubeDecision.respond === true);
+  }
+  const c = cubeState(g);
+  if (!c.pendingOffer) return false;
+  if (g.seat === 0 || g.seat === 1) return c.offeredTo === g.seat || (c.offeredBySeat === null && c.offeredBy === null);
+  return false;
+}
+
 module.exports = {
   BackgammonClient,
-  LOCAL_DEV_ORIGIN,
+  STAGING_ORIGIN,
   makeRequestId,
   checkerCount,
   reviewActiveMs,
+  cubeState,
+  cubeOfferedToMe,
+  DEFAULT_PRACTICE_CUBE_RULES,
+  defaultPracticeCubeRules,
+  PRACTICE_PLAYABLE_CUBE_RULES,
+  defaultPracticePlayableCubeRules,
+  buildBackgammonCreateBody,
+  cubePreviewInfo,
+  cubeDecisionInfo,
+  cubeViewInfo,
+  cubeDeadlineRemainingMs,
+  formatCubeRatio,
+  formatCubeRatios,
 };

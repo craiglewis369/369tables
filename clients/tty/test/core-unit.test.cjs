@@ -279,6 +279,80 @@ test('CookieJar 0600 enforcement, repair, symlink refusal, origin binding, corru
   }
 });
 
+test('CookieJar Windows NTFS 666 parity vs POSIX 600 enforcement (simulated win32/posix modes)', () => {
+  const { shouldEnforcePosixMode } = require(path.join(CORE, 'cookie-jar.cjs'));
+  assert.strictEqual(shouldEnforcePosixMode('win32'), false);
+  assert.strictEqual(shouldEnforcePosixMode('linux'), true);
+  assert.strictEqual(shouldEnforcePosixMode('darwin'), true);
+  assert.strictEqual(shouldEnforcePosixMode(), process.platform !== 'win32');
+
+  const ntfsChmods = [];
+  const ntfsHooks = {
+    chmodSync(p, m) { ntfsChmods.push([p, m]); },
+    statSync(p) {
+      const st = fs.statSync(p);
+      return { ...st, mode: (st.mode & ~0o777) | 0o666, isDirectory: () => st.isDirectory(), isFile: () => st.isFile() };
+    },
+  };
+
+  const winDir = mkTmpDir('jar-win32');
+  try {
+    const f = path.join(winDir, 'cookies.json');
+    const jarWin = new CookieJar(f, 'http://127.0.0.1:3701', { platform: 'win32', fsHooks: ntfsHooks });
+    assert.strictEqual(jarWin.posixModeEnforced, false);
+    assert.doesNotThrow(() => {
+      jarWin.applySetCookie(['tables369_session=win-cookie-1; Path=/; HttpOnly'], 'http://127.0.0.1:3701');
+    });
+    assert.strictEqual(jarWin.save !== undefined, true);
+    const jarWinReload = new CookieJar(f, 'http://127.0.0.1:3701', { platform: 'win32', fsHooks: ntfsHooks });
+    assert.strictEqual(jarWinReload.load(), true);
+    assert.strictEqual(jarWinReload.header(), 'tables369_session=win-cookie-1');
+    assert.strictEqual(jarWinReload.lastLoadWarning, null, 'no mode warning on win32 666');
+    assert.strictEqual(ntfsChmods.length, 0, 'win32 never chmods cookie file or config dir');
+
+    const real666 = path.join(winDir, 'real666.json');
+    fs.writeFileSync(real666, JSON.stringify({ origin: 'http://127.0.0.1:3701', cookies: { tables369_session: 'real666' } }));
+    fs.chmodSync(real666, 0o666);
+    const jarWinReal = new CookieJar(real666, 'http://127.0.0.1:3701', { platform: 'win32' });
+    assert.strictEqual(jarWinReal.load(), true);
+    assert.strictEqual(jarWinReal.lastLoadWarning, null);
+    assert.strictEqual((fs.statSync(real666).mode & 0o777).toString(8), '666');
+  } finally {
+    cleanupDir(winDir);
+  }
+
+  const posixDir = mkTmpDir('jar-posix');
+  try {
+    const f = path.join(posixDir, 'cookies.json');
+    const jarPosix = new CookieJar(f, 'http://127.0.0.1:3701', { platform: 'linux' });
+    assert.strictEqual(jarPosix.posixModeEnforced, true);
+    jarPosix.applySetCookie(['tables369_session=posix-cookie; Path=/'], 'http://127.0.0.1:3701');
+    assert.strictEqual(jarPosix.modeString(), '600');
+    const jarPosixReload = new CookieJar(f, 'http://127.0.0.1:3701');
+    assert.strictEqual(jarPosixReload.posixModeEnforced, process.platform !== 'win32');
+    assert.strictEqual(jarPosixReload.load(), true);
+    assert.strictEqual(jarPosixReload.header(), 'tables369_session=posix-cookie');
+
+    if (process.platform !== 'win32') {
+      const realJar = new CookieJar(path.join(posixDir, 'real.json'), 'http://127.0.0.1:3701');
+      realJar.applySetCookie(['tables369_session=real; Path=/'], 'http://127.0.0.1:3701');
+      assert.strictEqual(realJar.modeString(), '600');
+    }
+
+    const posix666Hooks = {
+      chmodSync() {},
+      statSync(p) {
+        const st = fs.statSync(p);
+        return { ...st, mode: (st.mode & ~0o777) | (st.isDirectory() ? 0o700 : 0o666), isDirectory: () => st.isDirectory(), isFile: () => st.isFile() };
+      },
+    };
+    const jarBad = new CookieJar(path.join(posixDir, 'strict', 'cookies.json'), 'http://127.0.0.1:3701', { platform: 'linux', fsHooks: posix666Hooks });
+    assert.throws(() => jarBad.save(), /cookie file mode after save is 666, expected 600/);
+  } finally {
+    cleanupDir(posixDir);
+  }
+});
+
 test('SessionManager restore-only never calls /login; explicit login single-flight; logout clears jar', async () => {
   const dir = mkTmpDir('session');
   try {

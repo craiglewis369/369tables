@@ -10,7 +10,8 @@ const { nextTheme, normalizeThemeName, makePainter, cleanText, truncateVisible, 
 const { defaultConfigDir, ensureConfigDir, loadConfig, saveConfig, cookieFilePath } = require('./tui/config.cjs');
 const { KeyDecoder } = require('./tui/keys.cjs');
 const { formatDurationMs, fmtDateTime, parseBgMoveInput, chessPieceGlyph } = require('./tui/format.cjs');
-const { createBackend, LOCAL_DEV_ORIGIN } = require('./tui/backend.cjs');
+const { createBackend, STAGING_ORIGIN } = require('./tui/backend.cjs');
+const { cubeState, cubeViewInfo, cubePreviewInfo, defaultPracticePlayableCubeRules, formatCubeRatios } = require('./backgammon-core.cjs');
 const { cleanupTrackedGame, cleanupAllStagingBotGames } = require('./tui/cleanup.cjs');
 const { createLoginScreen, renderLogin } = require('./tui/screens/login.cjs');
 const { createLobbyScreen, buildLobbyPanes } = require('./tui/screens/lobby.cjs');
@@ -149,7 +150,8 @@ function formatHelp(server, serverSource, extra = {}) {
     '',
     '--line mode commands:',
     '  help | status | lobby | players [query]',
-    '  backgammon create | backgammon open <id> | bg [show] | roll | move <index|from/to>  (alias bg ...)',
+    '  backgammon create [cube [bot]|cube-off|off|bot] | open <id> | bg [show] | roll | move <index|from/to>',
+    '  cube preview | offer [confirm|<quoteKey>] | accept | decline | approve | withdraw (bg cube ... too)',
     '  chess create [w|b] | chess open <id> | chess [show] | chess move <e2e4|first> | move <e2e4>',
     '  chat [text]   dm [<networkId> | send <networkId> <text>]   cleanup [backgammon|chess] [gameId]',
     '  theme [name]  login <username> <password>   logout (revoke)   quit (keep session)',
@@ -164,7 +166,7 @@ function renderHelpFrame({ topic = 'general', cols = 80, rows = 24, ascii = fals
   const lines = [];
   lines.push(...screenHeader('Help - ' + String(topic || 'general'), ascii ? '' : '', o, p));
   const body = [
-    `Server: ${serverUrl} (local-dev features on ${LOCAL_DEV_ORIGIN})`,
+    `Server: ${serverUrl} (staging features on ${STAGING_ORIGIN})`,
     '',
     'Session & global keys:',
     '  Boot restores saved cookie via GET /session ONLY (never automatic /login).',
@@ -175,14 +177,16 @@ function renderHelpFrame({ topic = 'general', cols = 80, rows = 24, ascii = fals
     '',
     'Lobby:',
     '  Arrows / j,k: move cursor   Left/Right/Tab: switch pane   Enter: open selected item',
-    '  r: refresh   b: new free Backgammon vs bot   c: new free Chess vs bot',
-    '  p: Players view   d / m: DM list view   q: quit keeping session',
+    '  r: refresh   b: new free Backgammon vs bot (cube off)   B: new cube practice (opening first)',
+    '  c: new free Chess vs bot   p: Players view   d / m: DM list view   q: quit keeping session',
     '',
     'Backgammon screen:',
     '  r: roll dice   Up/Down (j/k): highlight legal move   Enter: play highlighted legal move',
     '  m or : or a digit: type move (legal index like 3, or 8/3, bar/4, 5/off) then Enter',
     '  Tab or / or c: focus table chat input (120 chars max; Enter sends, Esc unfocuses)',
-    '  u: refresh game + chat   Esc (outside input): back to lobby   q: quit (keep session)',
+    '  Cube tables: d opens preview -> y/Enter sends exact quote key, n/Esc cancels (sends nothing).',
+    '  a/x accept/decline (or approve/withdraw on revised quote) ONLY when cubeDecision.respond=true.',
+    '  Cube-off legacy tables: d/a/x legacy cube routes.  u:refresh  Esc:lobby',
     '',
     'Chess screen:',
     '  Arrows: move board cursor   Enter: select piece / move to cursor square',
@@ -402,10 +406,18 @@ function createAppController(opts = {}) {
     return { ok: true, screen: scr, handle };
   }
 
-  async function newGame(kind) {
+  async function newGame(kind, options = {}) {
+    const opts = (options && typeof options === 'object') ? options : {};
+    const wantCubeOn = kind === 'backgammon' && (opts.cube === true || Boolean(opts.cubeRules && typeof opts.cubeRules === 'object'));
+    const wantCubeOffExplicit = kind === 'backgammon' && !wantCubeOn && (opts.cube === false || opts.cubeRules === null || opts.cubeRules === 'off');
+    const cubeRulesToSend = wantCubeOn
+      ? ((opts.cubeRules && typeof opts.cubeRules === 'object') ? opts.cubeRules : defaultPracticePlayableCubeRules())
+      : null;
     const lobby = screens.lobby;
     if (lobby && state.screenId === 'lobby') {
-      lobby.state.statusLine = `Creating free ${kind === 'backgammon' ? 'Backgammon practice' : 'Chess standard'} game vs bot...`;
+      lobby.state.statusLine = kind === 'backgammon'
+        ? (wantCubeOn ? 'Creating cube-enabled Backgammon practice...' : (wantCubeOffExplicit ? 'Creating cube-off Backgammon practice...' : 'Creating free Backgammon practice vs bot (cube off)...'))
+        : 'Creating free Chess standard game vs bot...';
       lobby.state.loading = true;
       requestRender();
     }
@@ -414,9 +426,20 @@ function createAppController(opts = {}) {
       : backend.openChess({ connectPush: true });
     let r;
     try {
-      r = kind === 'backgammon'
-        ? await handle.createPracticeVsBot({})
-        : await handle.createStandardVsBot({});
+      if (kind === 'backgammon') {
+        if (wantCubeOn) {
+          const crOpts = { bot: opts.bot === true, cubeRules: cubeRulesToSend, connectPush: true };
+          if (opts.cubeStake !== undefined) crOpts.cubeStake = opts.cubeStake;
+          r = await handle.createPractice(crOpts);
+        } else if (wantCubeOffExplicit) {
+          r = await handle.createPractice({ bot: opts.bot === true, cubeRules: null, connectPush: true });
+        } else {
+
+          r = await handle.createPracticeVsBot({});
+        }
+      } else {
+        r = await handle.createStandardVsBot({});
+      }
     } catch (e) {
       r = { ok: false, error: String((e && e.message) || e) };
     } finally {
@@ -597,7 +620,7 @@ function createAppController(opts = {}) {
     closeHelp,
     goLobby: (params) => goLobby(params || {}),
     openGame: (kind, id, o) => openGame(kind, id, o || {}),
-    newGame: (kind) => newGame(kind),
+    newGame: (kind, o) => newGame(kind, o || {}),
     openDmThread: (info, o) => openDmThread(info, o || {}),
     openDmList: () => openDmThread(null, { view: 'list' }),
     openPlayers: () => openPlayers(),
@@ -752,6 +775,39 @@ function tokenizeLine(line) {
   return tokens;
 }
 
+function cubeSummaryText(g, playersOverride) {
+  const game = g || {};
+  const c = cubeState(game);
+  const players = playersOverride || (Array.isArray(game.players) ? game.players : Object.values(game.players || {})) || [];
+  if (game.cubeRules && typeof game.cubeRules === 'object') {
+    const ownerLabel = (game.cubeOwner === 0 || game.cubeOwner === 1) ? `seat${game.cubeOwner}` : 'centered';
+    const off = game.doubleOffer !== null && game.doubleOffer !== undefined
+      ? `pending offeredBy=seat${game.doubleOffer}`
+      : 'none';
+    const info = cubeViewInfo(game, Date.now(), null);
+    let s = `value=${c.value} owner=${ownerLabel} offer=${off} ratios=${JSON.stringify(info.ratios || [1, 1])}`;
+    if (info.spectator) {
+      s += ` proposal=${info.proposal ? JSON.stringify(info.proposal) : 'none'}`;
+    } else if (info.account) {
+      s += ` net=${info.account.net} liab=${info.account.liability} respond=${info.decision ? String(info.decision.respond) : 'false'}`;
+    }
+    if (info.pendingOffer && info.deadlineMs !== null && info.remainingMs !== null) {
+      s += ` deadlineInMs=${Math.max(0, Math.round(info.remainingMs))}`;
+    }
+    if (info.resultNet) s += ` resultNet=${JSON.stringify(info.resultNet)}`;
+    return s;
+  }
+  const ownerLabel = c.owner === null || c.owner === undefined
+    ? 'centered'
+    : (c.ownerSeat !== null ? `seat${c.ownerSeat} (${cleanText((players[c.ownerSeat] && (players[c.ownerSeat].name || players[c.ownerSeat].username)) || '')})` : String(c.owner));
+  let offerLabel = 'none';
+  if (c.pendingOffer) {
+    const byName = c.offeredBySeat !== null ? `seat${c.offeredBySeat}` : (c.offeredBy !== null ? String(c.offeredBy) : 'unknown');
+    offerLabel = `pending value=${c.offer ? c.offer.value : c.value * 2} offeredBy=${byName}${c.offeredTo !== null ? ' offeredTo=seat' + c.offeredTo : ''}`;
+  }
+  return `value=${c.value} owner=${ownerLabel} offer=${offerLabel}`;
+}
+
 function bgSummaryLines(g, { ascii = true } = {}) {
   if (!g) return ['(no game state loaded)'];
   const b = Array.isArray(g.board) ? g.board : [];
@@ -773,6 +829,7 @@ function bgSummaryLines(g, { ascii = true } = {}) {
     `Bar: ${bar[0]}/${bar[1]} Off: ${off[0]}/${off[1]} (+0 seat0=${p0}, -0 seat1=${p1})`,
     `Dice: ${dice || '-'} rolled=${Boolean(g.rolled)} turn=${g.turn} (${turnName}) seat=${g.seat !== undefined ? g.seat : '?'} opening=${g.opening ? 'yes' : 'no'} review=${g.rollReview && Number(g.rollReview.until) > Date.now() ? 'active' : 'no'}`,
     `Legal moves (${legal.length}): ${legal.slice(0, 16).map((m, i) => `[${i + 1}] ${Number(m.from) < 0 || Number(m.from) > 23 ? 'bar' : Number(m.from) + 1}>${Number(m.to) < 0 || Number(m.to) > 23 ? 'off' : Number(m.to) + 1}(d${m.die})`).join(' ')}${legal.length > 16 ? ' ...' : ''}`,
+    `Cube: ${cubeSummaryText(g, players)}`,
   ];
 }
 
@@ -903,7 +960,9 @@ async function runLineMode(opts = {}) {
       if (cmd === 'help' || cmd === 'h' || cmd === '?') {
         for (const l of [
           'Line commands: help, status, lobby, players [q], theme [name], cleanup [backgammon|chess] [id],',
-          '  backgammon create | open <id> | show (or bg ...), roll, move <index|from/to>, chat [text]',
+          '  backgammon create [cube [bot]|cube-off] | open <id> | show (or bg ...), roll, move <index|from/to>, chat [text]',
+          '  cube preview | offer [confirm|<quoteKey>] | accept | decline | approve | withdraw',
+          '  (bg cube ... aliases: double -> cube offer, accept-double, decline-double; cube offer bare on cube game never POSTs)',
           '  chess create [w|b] | open <id> | show, chess move <e2e4|first>, move <e2e4>',
           '  dm [networkId | send <networkId> <text>], login <user> <pass> (explicit only), logout (revoke), quit (keep session)',
         ]) line(l);
@@ -912,7 +971,7 @@ async function runLineMode(opts = {}) {
       }
       if (cmd === 'status') {
         const r = await backend.checkSession();
-        line(`Server: ${backend.baseUrl} (localDev=${backend.isLocalDev})`);
+        line(`Server: ${backend.baseUrl} (staging=${backend.isStaging})`);
         if (r && r.ok) {
           lineState.account = r.account || lineState.account;
           const a = lineState.account || {};
@@ -1036,8 +1095,8 @@ async function runLineMode(opts = {}) {
         return;
       }
       if (cmd === 'cleanup') {
-        if (!backend.isLocalDev) {
-          line('cleanup skipped: local-dev-only (' + backend.baseUrl + ' != ' + LOCAL_DEV_ORIGIN + ')');
+        if (!backend.isStaging) {
+          line('cleanup skipped: staging-only (' + backend.baseUrl + ' != ' + STAGING_ORIGIN + ')');
         } else if (rest[0] === 'backgammon' || rest[0] === 'chess') {
           const kind = rest[0];
           const gid = rest[1];
@@ -1073,6 +1132,18 @@ async function runLineMode(opts = {}) {
         args = rest.slice(1);
       } else if (cmd === 'roll' || cmd === 'r') {
         kind = 'backgammon'; sub = 'roll'; args = rest;
+      } else if (cmd === 'cube') {
+        kind = 'backgammon'; sub = 'cube'; args = rest;
+      } else if (cmd === 'double') {
+        kind = 'backgammon'; sub = 'cube'; args = ['offer', ...rest];
+      } else if (cmd === 'accept-double') {
+        kind = 'backgammon'; sub = 'cube'; args = ['accept', ...rest];
+      } else if (cmd === 'decline-double') {
+        kind = 'backgammon'; sub = 'cube'; args = ['decline', ...rest];
+      } else if (cmd === 'approve-double') {
+        kind = 'backgammon'; sub = 'cube'; args = ['approve', ...rest];
+      } else if (cmd === 'withdraw-double') {
+        kind = 'backgammon'; sub = 'cube'; args = ['withdraw', ...rest];
       } else if (cmd === 'move' || cmd === 'm') {
         if (lineState.lastKind === 'chess' && !lineState.handles.backgammon) { kind = 'chess'; sub = 'move'; args = rest; }
         else if (lineState.lastKind === 'chess' && !rest[0]) { kind = 'chess'; sub = 'move'; args = rest; }
@@ -1110,15 +1181,32 @@ async function runLineMode(opts = {}) {
         }
         const h = kind === 'backgammon' ? backend.openBackgammon({ connectPush: false }) : backend.openChess({ connectPush: false });
         lineState.handles[kind] = h;
-        const r = kind === 'backgammon'
-          ? await h.createPracticeVsBot({ connectPush: false, waitForPushMs: 0 })
-          : await h.createStandardVsBot({ color: (args[0] === 'b' || args[0] === 'black') ? 'b' : 'w', connectPush: false, waitForPushMs: 0 });
+        const argLow = args.map(a => String(a).toLowerCase());
+        const bgCubeOn = argLow.includes('cube') || argLow.includes('--cube');
+        const bgCubeOffExplicit = !bgCubeOn && (argLow.includes('off') || argLow.includes('cube-off') || argLow.includes('--no-cube') || argLow.includes('--cube-off'));
+        const bgBotFlag = argLow.includes('bot');
+        let r;
+        if (kind === 'backgammon') {
+          if (bgCubeOn) {
+
+            r = await h.createPractice({ bot: bgBotFlag, cubeRules: defaultPracticePlayableCubeRules(), cubeStake: 100, connectPush: false, waitForPushMs: 0 });
+          } else if (bgCubeOffExplicit) {
+
+            r = await h.createPractice({ bot: bgBotFlag, cubeRules: null, connectPush: false, waitForPushMs: 0 });
+          } else {
+
+            r = await h.createPracticeVsBot({ connectPush: false, waitForPushMs: 0 });
+          }
+        } else {
+          r = await h.createStandardVsBot({ color: (args[0] === 'b' || args[0] === 'black') ? 'b' : 'w', connectPush: false, waitForPushMs: 0 });
+        }
         const gid = (r && (r.gameId || (r.game && r.game.id))) || h.gameId || null;
         if (r && r.ok && gid) {
           lineState.createdIds[kind].add(gid);
           const g = r.game || h.store.game;
           if (kind === 'backgammon') {
-            line(`Backgammon created: ok=true id=${gid} status=${g && g.status} version=${g && g.version} buyIn=${g && g.buyIn} seat=${g && g.seat} loginCount=${backend.loginCount}`);
+            const crTxt = g && g.cubeRules && typeof g.cubeRules === 'object' ? JSON.stringify(g.cubeRules) : 'off';
+            line(`Backgammon created: ok=true id=${gid} status=${g && g.status} version=${g && g.version} buyIn=${g && g.buyIn} seat=${g && g.seat} loginCount=${backend.loginCount} cubeRules=${crTxt}`);
             await printBgState(g);
           } else {
             line(`Chess created: ok=true id=${gid} status=${g && g.status} color=${g && g.color} turn=${g && g.turn} version=${g && g.version} buyIn=${g && (g.buyIn || 0)} loginCount=${backend.loginCount}`);
@@ -1169,6 +1257,98 @@ async function runLineMode(opts = {}) {
             line(`Chess ${h.gameId}: ok=${gr ? gr.ok : true} status=${g && g.status} version=${g && g.version}`);
             await printChessState(g);
           }
+        }
+        promptIfTty();
+        return;
+      }
+
+      if (kind === 'backgammon' && sub === 'cube') {
+        const opRaw = String(args[0] || '').toLowerCase();
+        const isPreview = opRaw === 'preview' || opRaw === 'show';
+        const isOffer = opRaw === 'offer';
+        const routeAction = (opRaw === 'accept' || opRaw === 'approve') ? 'accept'
+          : (opRaw === 'decline' || opRaw === 'withdraw') ? 'decline' : null;
+        if (!isPreview && !isOffer && !routeAction) {
+          line('Usage: cube preview | cube offer [confirm|<quoteKey>] | cube accept | cube decline | cube approve | cube withdraw');
+          promptIfTty();
+          return;
+        }
+        const gr = await h.getState({ gameId: h.gameId, forceUnbound: true }).catch(() => null);
+        const gPre = (gr && gr.game) || (h.store && h.store.game) || {};
+        const onCubeRules = Boolean(gPre.cubeRules && typeof gPre.cubeRules === 'object');
+        const label = isPreview ? 'preview' : (isOffer ? 'offer' : (opRaw === 'approve' || opRaw === 'withdraw' ? opRaw : routeAction));
+
+        if (isPreview) {
+
+          const info = cubeViewInfo(gPre, Date.now(), null);
+          if (info.spectator) {
+            line(`Cube preview: spectator=true proposal=${info.proposal ? JSON.stringify(info.proposal) : 'none'} ratios=${JSON.stringify(info.ratios || null)} (public only, 0 POSTs)`);
+          } else if (info.preview) {
+            const p = info.preview;
+            line(`Cube preview: key=${p.key || 'none'} canOffer=${p.canOffer} add=${JSON.stringify(p.add)} ratios=${JSON.stringify(p.ratios)} passNet=${p.pass} youAdd=${p.youAdd} liabNow=${p.liabilityNow} liabAfter=${p.liabilityAfter}${p.blocked ? ' blocked=' + p.blocked : ''} (0 POSTs sent)`);
+          } else {
+            const why = !onCubeRules ? 'cube_rules_off' : (gPre.doubleOffer != null ? 'offer_pending' : 'not_eligible');
+            line(`Cube preview: key=none canOffer=false reason=${why} (0 POSTs sent)`);
+          }
+          promptIfTty();
+          return;
+        }
+
+        let r = null;
+        if (isOffer) {
+          const arg1 = args[1] !== undefined ? String(args[1]) : '';
+          const a1Low = arg1.toLowerCase();
+          if (!onCubeRules) {
+
+            r = await h.double({ version: gPre.version });
+          } else if (a1Low === 'confirm' || a1Low === 'yes') {
+            const p = cubePreviewInfo(gPre);
+            if (p && p.canOffer && p.key) {
+              r = await h.double({ version: gPre.version, quote: p.key });
+            } else {
+              line(`Cube offer: ok=false error=${(p && p.blocked) || 'no_cube_quote'} key=none (0 POSTs sent) version=${gPre.version}`);
+              promptIfTty();
+              return;
+            }
+          } else if (arg1) {
+
+            r = await h.double({ version: gPre.version, quote: arg1 });
+          } else {
+
+            const p = cubePreviewInfo(gPre);
+            line(`Cube offer: ok=false error=quote_required detail=run cube offer confirm or cube offer <quoteKey> key=${p && p.key ? p.key : 'none'} add=${p && p.add ? JSON.stringify(p.add) : 'null'} ratios=${p && p.ratios ? JSON.stringify(p.ratios) : 'null'} passNet=${p ? p.pass : 'null'} (0 POSTs sent) version=${gPre.version}`);
+            promptIfTty();
+            return;
+          }
+        } else {
+
+          if (onCubeRules) {
+            const info = cubeViewInfo(gPre, Date.now(), null);
+            if (!info.canRespond) {
+              const d = info.decision;
+              line(`Cube ${label}: ok=false error=cube_respond_not_enabled respond=${d ? String(d.respond) : 'none'} doubleOffer=${gPre.doubleOffer !== undefined && gPre.doubleOffer !== null ? gPre.doubleOffer : 'null'} (0 POSTs sent) version=${gPre.version}`);
+              promptIfTty();
+              return;
+            }
+          }
+          if (!onCubeRules) {
+            r = routeAction === 'accept' ? await h.acceptDouble({}) : await h.declineDouble({});
+          } else if (typeof h.cubeRespond === 'function') {
+            r = await h.cubeRespond(routeAction, { version: gPre.version });
+          } else {
+            r = routeAction === 'accept' ? await h.acceptDouble({ version: gPre.version }) : await h.declineDouble({ version: gPre.version });
+          }
+        }
+
+        const g = (r && (r.game || r.actionGame)) || h.store.game || {};
+        const c = cubeSummaryText(g);
+        if (r && r.ok) {
+          const extra = (g.result && Array.isArray(g.result.net) ? ` net=${JSON.stringify(g.result.net)}` : '')
+            + (g.winner !== undefined && g.winner !== null ? ` winner=${g.winner}` : '');
+          line(`Cube ${label}: ok=true cube=${c} version=${g.version} status=${g.status}${extra}`);
+        } else {
+          const srvMsg = r && r.raw && typeof r.raw.message === 'string' ? r.raw.message : null;
+          line(`Cube ${label}: ok=false error=${(r && r.error) || 'error'}${srvMsg ? ' message=' + srvMsg : ''}${r && r.message ? ' detail=' + r.message : ''} httpStatus=${(r && r.status) || 0} cube=${c} version=${g.version}${r && r.refreshedAfter409 ? ' refreshedAfter409=true' : ''}`);
         }
         promptIfTty();
         return;
@@ -1324,7 +1504,7 @@ if (require.main === module) {
 module.exports = {
   DEFAULT_SERVER,
   ENV_SERVER_KEY,
-  LOCAL_DEV_ORIGIN,
+  STAGING_ORIGIN,
   parseArgs,
   formatHelp,
   renderHelpFrame,

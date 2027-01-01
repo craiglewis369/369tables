@@ -4,7 +4,10 @@ const fs = require('fs');
 const path = require('path');
 
 const COOKIE_NAME = 'tables369_session';
-const IS_WINDOWS = process.platform === 'win32';
+
+function shouldEnforcePosixMode(platform = process.platform) {
+  return platform !== 'win32';
+}
 
 function safeOrigin(o) {
   if (!o) return null;
@@ -12,10 +15,17 @@ function safeOrigin(o) {
 }
 
 class CookieJar {
-  constructor(filePath, origin) {
+  constructor(filePath, origin, opts = {}) {
     if (!filePath) throw new Error('cookie jar filePath required');
+    const o = opts && typeof opts === 'object' ? opts : {};
     this.filePath = path.resolve(filePath);
     this.origin = safeOrigin(origin) || (origin ? String(origin) : null);
+    this.platform = o.platform || process.platform;
+    this.posixModeEnforced = shouldEnforcePosixMode(this.platform);
+
+    const hooks = (o.fsHooks && typeof o.fsHooks === 'object') ? o.fsHooks : {};
+    this._chmodSync = typeof hooks.chmodSync === 'function' ? hooks.chmodSync : (p, m) => fs.chmodSync(p, m);
+    this._statSync = typeof hooks.statSync === 'function' ? hooks.statSync : (p) => fs.statSync(p);
     this.cookies = Object.create(null);
     this.meta = Object.create(null);
     this.loaded = false;
@@ -47,9 +57,10 @@ class CookieJar {
     }
 
     const mode = st.mode & 0o777;
-    if (!IS_WINDOWS && mode !== 0o600) {
+
+    if (this.posixModeEnforced && mode !== 0o600) {
       try {
-        fs.chmodSync(this.filePath, 0o600);
+        this._chmodSync(this.filePath, 0o600);
         this.lastLoadWarning = `cookie file mode was ${mode.toString(8)}, repaired to 600`;
       } catch (e) {
         this.lastLoadWarning = `cookie file mode is ${mode.toString(8)} and chmod failed: ${String(e.message || e)}`;
@@ -83,10 +94,12 @@ class CookieJar {
   save() {
     const dir = path.dirname(this.filePath);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    try {
-      const dst = fs.statSync(dir);
-      if (!IS_WINDOWS && dst.isDirectory() && (dst.mode & 0o077) !== 0) fs.chmodSync(dir, 0o700);
-    } catch (_) {}
+    if (this.posixModeEnforced) {
+      try {
+        const dst = this._statSync(dir);
+        if (dst.isDirectory() && (dst.mode & 0o077) !== 0) this._chmodSync(dir, 0o700);
+      } catch (_) {}
+    }
 
     this.loaded = true;
     const payload = JSON.stringify({
@@ -105,11 +118,12 @@ class CookieJar {
       throw e;
     }
     fs.closeSync(fd);
-    if (!IS_WINDOWS) fs.chmodSync(tmp, 0o600);
+
+    if (this.posixModeEnforced) this._chmodSync(tmp, 0o600);
     fs.renameSync(tmp, this.filePath);
-    if (!IS_WINDOWS) {
-      fs.chmodSync(this.filePath, 0o600);
-      const modeAfter = fs.statSync(this.filePath).mode & 0o777;
+    if (this.posixModeEnforced) {
+      this._chmodSync(this.filePath, 0o600);
+      const modeAfter = this._statSync(this.filePath).mode & 0o777;
       if (modeAfter !== 0o600) throw new Error(`cookie file mode after save is ${modeAfter.toString(8)}, expected 600`);
     }
   }
@@ -190,4 +204,4 @@ class CookieJar {
   }
 }
 
-module.exports = { CookieJar, COOKIE_NAME };
+module.exports = { CookieJar, COOKIE_NAME, shouldEnforcePosixMode };

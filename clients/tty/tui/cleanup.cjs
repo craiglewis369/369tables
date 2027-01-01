@@ -1,13 +1,13 @@
 'use strict';
 
-const LOCAL_DEV_ORIGIN = 'http://127.0.0.1:3701';
+const STAGING_ORIGIN = 'http://127.0.0.1:3701';
 const SAFE_GAME_ID_RE = /^[a-zA-Z0-9_-]+$/;
 const UNFINISHED_GAME_STATUSES = new Set(['active', 'waiting', 'ready']);
 
 function assertStagingTransport(transport) {
   const origin = new URL(transport.baseUrl || '').origin;
-  if (origin !== LOCAL_DEV_ORIGIN) {
-    throw new Error(`cleanup is local-dev-only: transport baseUrl ${origin} != ${LOCAL_DEV_ORIGIN}`);
+  if (origin !== STAGING_ORIGIN) {
+    throw new Error(`cleanup is staging-only: transport baseUrl ${origin} != ${STAGING_ORIGIN}`);
   }
 }
 
@@ -95,7 +95,14 @@ async function cleanupTrackedGame({ transport, kind, gameId }) {
       break;
     }
 
-    if (Number(cur.buyIn || 0) !== 0 || Number(cur.pot || 0) !== 0 || (kind === 'chess' && (cur.variant !== 'standard' || cur.casino != null)) || (kind === 'backgammon' && cur.mode !== 'practice')) {
+    const isSimCubePractice = kind === 'backgammon'
+      && cur.mode === 'practice'
+      && cur.freePlay === true
+      && Boolean(cur.cubeRules && typeof cur.cubeRules === 'object')
+      && Number.isSafeInteger(Number(cur.buyIn)) && Number(cur.buyIn) >= 0;
+    if ((!isSimCubePractice && (Number(cur.buyIn || 0) !== 0 || Number(cur.pot || 0) !== 0))
+      || (kind === 'chess' && (cur.variant !== 'standard' || cur.casino != null))
+      || (kind === 'backgammon' && cur.mode !== 'practice')) {
       lastInfo = { gameId, finishedOk: false, skipped: true, why: 'not_chip_free_scoped_kind', statusAfter: cur.status };
       break;
     }
@@ -263,7 +270,7 @@ async function cleanupAllStagingBotGames({ transport, account }) {
 }
 
 module.exports = {
-  LOCAL_DEV_ORIGIN,
+  STAGING_ORIGIN,
   UNFINISHED_GAME_STATUSES,
   bgPracticeCleanupEligibility,
   chessStandardCleanupEligibility,

@@ -10,7 +10,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test test/core-unit.test.cjs test/backgammon-unit.test.cjs test/tui-render.test.cjs",
+    "test": "node --test --test-concurrency=1 test/core-unit.test.cjs test/backgammon-unit.test.cjs test/tui-render.test.cjs test/cube8-unit.test.cjs test/bank-unit.test.cjs",
     "start": "node tty.cjs"
   },
   "license": "MIT",

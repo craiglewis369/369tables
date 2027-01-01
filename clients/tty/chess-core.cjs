@@ -9,7 +9,7 @@ const {
   BindingLedger,
 } = require('./client-core/index.cjs');
 
-const LOCAL_DEV_ORIGIN = 'http://127.0.0.1:3701';
+const STAGING_ORIGIN = 'http://127.0.0.1:3701';
 const CHESS_PREFIX = '/api/369tables/chess';
 const PROMOTIONS = Object.freeze(['q', 'r', 'b', 'n']);
 const APPLIED_BY_LEDGER_EVENT = Symbol('chessClientAppliedByLedgerBoundEvent');
@@ -187,7 +187,7 @@ function extractChatView(json) {
 
 class ChessClient extends EventEmitter {
   constructor({
-    baseUrl = LOCAL_DEV_ORIGIN,
+    baseUrl = STAGING_ORIGIN,
     cookieFile = null,
     core = null,
     transport = null,
@@ -215,8 +215,8 @@ class ChessClient extends EventEmitter {
     super();
 
     const origin = new URL(baseUrl).origin;
-    if (origin !== LOCAL_DEV_ORIGIN) {
-      throw new Error(`ChessClient is local-dev-only: baseUrl must be ${LOCAL_DEV_ORIGIN} (got ${origin})`);
+    if (origin !== STAGING_ORIGIN) {
+      throw new Error(`ChessClient BUILD RUN 2 is staging-only: baseUrl must be ${STAGING_ORIGIN} (got ${origin})`);
     }
     this.baseUrl = origin;
     this.random = random;
@@ -256,8 +256,8 @@ class ChessClient extends EventEmitter {
 
     if (this.transport.baseUrl) {
       const tOrigin = new URL(this.transport.baseUrl).origin;
-      if (tOrigin !== LOCAL_DEV_ORIGIN) {
-        throw new Error(`ChessClient transport guard: transport baseUrl ${tOrigin} != local dev ${LOCAL_DEV_ORIGIN}`);
+      if (tOrigin !== STAGING_ORIGIN) {
+        throw new Error(`ChessClient transport guard: transport baseUrl ${tOrigin} != staging ${STAGING_ORIGIN}`);
       }
     }
 
@@ -1925,7 +1925,7 @@ function callOptsSkip(opts) { return Boolean(opts && opts.skipLocalCheck); }
 
 module.exports = {
   ChessClient,
-  LOCAL_DEV_ORIGIN,
+  STAGING_ORIGIN,
   CHESS_PREFIX,
   PROMOTIONS,
   isValidSquare,

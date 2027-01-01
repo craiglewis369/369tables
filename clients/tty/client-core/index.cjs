@@ -1,7 +1,7 @@
 'use strict';
 
 const { EventEmitter } = require('events');
-const { CookieJar, COOKIE_NAME } = require('./cookie-jar.cjs');
+const { CookieJar, COOKIE_NAME, shouldEnforcePosixMode } = require('./cookie-jar.cjs');
 const { Transport } = require('./transport.cjs');
 const { SessionManager } = require('./session-manager.cjs');
 const { SSEParser, SseStream } = require('./sse.cjs');
@@ -64,6 +64,7 @@ module.exports = {
   SessionManager,
   CookieJar,
   COOKIE_NAME,
+  shouldEnforcePosixMode,
   Transport,
   SSEParser,
   SseStream,

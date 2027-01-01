@@ -2,8 +2,8 @@
 
 A zero-dependency terminal client for
 [369 Tables](https://369tables.app). Full-screen TUI plus a line
-mode, with lobby, Backgammon, Chess, players list, and direct
-messages.
+mode, with lobby, Backgammon (including the doubling cube), Chess,
+players list, and direct messages.
 
 This is a functioning prototype (v0.1.0).
 
@@ -42,7 +42,10 @@ be used over loopback HTTP, e.g. `--server http://127.0.0.1:3701`.
 - `?` or `F1` — help
 - `p` — players
 - `d` or `m` — direct messages
-- `b` — Backgammon practice
+- `b` — Backgammon practice (cube off); `B` — cube practice
+- On cube tables: `d` opens the double preview, `y`/Enter sends
+  the exact quote, `n`/Esc cancels; `a`/`x` accept/decline when
+  a cube decision is yours to answer
 - `c` — Chess
 - `t` — theme
 - `F2` — log out (revokes the session)
@@ -55,6 +58,12 @@ characters, and drafts are kept if a send is refused.
 
 Note: quitting keeps your server session alive for the next run.
 Accounts are capped at 8 sessions; use `F2` to revoke one.
+
+## Known limitations
+
+- Multi-line direct messages currently display flattened to one
+  truncated line in the DM thread view. Delivery works; rendering
+  of line breaks in received DMs does not yet.
 
 ## Tests
 

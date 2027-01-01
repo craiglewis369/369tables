@@ -240,7 +240,7 @@ function renderLobby(state = {}, opts = {}) {
   const status = cleanText(state.loading ? (state.statusLine || 'Refreshing lobby...') : (state.statusLine || (state.lastError || 'Ready.')));
   lines.push(truncateVisible(`Status: ${status}`, cols));
   lines.push(truncateVisible('j/k/arrows:move  Enter:open  Tab/->:pane  r:refresh  p:Players  d:DMs  ?:help', cols));
-  lines.push(truncateVisible('b:new free BG  c:new free Chess  t:theme  q:quit (keep session)  F2:logout', cols));
+  lines.push(truncateVisible('b:new BG (cube off)  B:new cube BG  c:new Chess  t:theme  q:quit  F2:logout', cols));
 
   return composeScreenGrid(lines, cols, rows, (typeof ascii !== "undefined" ? ascii : o.ascii));
 }
@@ -507,6 +507,7 @@ function createLobbyScreen(ctx) {
         if (c === 'p') { if (ctx.openPlayers) ctx.openPlayers(); return; }
         if (c === 'd' || c === 'm') { if (ctx.openDmList) ctx.openDmList(); return; }
         if (c === 'b') { if (ctx.newGame) ctx.newGame('backgammon'); return; }
+        if (c === 'B') { if (ctx.newGame) ctx.newGame('backgammon', { cube: true }); return; }
         if (c === 'c') { if (ctx.newGame) ctx.newGame('chess'); return; }
         if (c === 'L') { if (ctx.requestLogout) ctx.requestLogout(); return; }
       }

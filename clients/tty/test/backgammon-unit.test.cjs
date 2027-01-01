@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const crypto = require('crypto');
 const { EventEmitter } = require('events');
 
-const { BackgammonClient, LOCAL_DEV_ORIGIN, makeRequestId, checkerCount } = require('../backgammon-core.cjs');
+const { BackgammonClient, STAGING_ORIGIN, makeRequestId, checkerCount } = require('../backgammon-core.cjs');
 const { PushFlags, BindingLedger } = require('../client-core/index.cjs');
 
 const UUID_TAG = '11111111-2222-4333-8444-555555555555';
@@ -79,7 +79,7 @@ class FakePush extends EventEmitter {
 function makeFakeTransport(handler) {
   const calls = [];
   return {
-    baseUrl: LOCAL_DEV_ORIGIN,
+    baseUrl: STAGING_ORIGIN,
     calls,
     stats: { total: 0, loginCount: 0, byKey: Object.create(null), requests: [] },
     async get(p, opts = {}) {
@@ -149,9 +149,9 @@ function makeClientWithFakes({ t, push, flags, ...clientOpts }) {
   return { client, flags: f, push: p, ledger };
 }
 
-test('BackgammonClient: local-dev-only guard, pure import/construct, idempotent createPracticeVsBot buyIn 0 + post-create verified bind', async () => {
-  assert.throws(() => new BackgammonClient({ baseUrl: 'https://369tables.app', cookieFile: '/tmp/opencode/never-x.json' }), /local-dev-only/);
-  assert.throws(() => new BackgammonClient({ baseUrl: 'http://127.0.0.1:3702', cookieFile: '/tmp/opencode/never-x.json' }), /local-dev-only/);
+test('BackgammonClient: staging-only guard, pure import/construct, idempotent createPracticeVsBot buyIn 0 + post-create verified bind', async () => {
+  assert.throws(() => new BackgammonClient({ baseUrl: 'https://369tables.app', cookieFile: '/tmp/opencode/never-x.json' }), /staging-only/);
+  assert.throws(() => new BackgammonClient({ baseUrl: 'http://127.0.0.1:3702', cookieFile: '/tmp/opencode/never-x.json' }), /staging-only/);
   assert.match(makeRequestId(), /^[a-zA-Z0-9_-]{16,100}$/);
 
   const byReq = new Map();
@@ -704,4 +704,174 @@ test('BackgammonClient: 401 on read/action blocks fallback polling immediately a
   const g = baseGame('g1', 1);
   assert.strictEqual(checkerCount(g, 0), 15);
   assert.strictEqual(checkerCount(g, 1), 15);
+});
+
+const { cubeState, cubeOfferedToMe } = require('../backgammon-core.cjs');
+
+test('cubeState + cubeOfferedToMe parse numeric/object/absent offer shapes defensively', () => {
+  for (const empty of [null, undefined, {}, { cube: null, doubleOffer: null }, { doubleOffer: false }]) {
+    const c = cubeState(empty);
+    assert.strictEqual(c.value, 1);
+    assert.strictEqual(c.owner, null);
+    assert.strictEqual(c.ownerSeat, null);
+    assert.strictEqual(c.pendingOffer, false);
+    assert.strictEqual(c.offeredBySeat, null);
+    assert.strictEqual(cubeOfferedToMe(empty), false);
+  }
+
+  const c1 = cubeState({ cube: 2, cubeOwner: 1 });
+  assert.strictEqual(c1.value, 2);
+  assert.strictEqual(c1.ownerSeat, 1);
+  assert.strictEqual(c1.pendingOffer, false);
+
+  const c2 = cubeState({ cube: { value: 4, owner: 0 }, cubeValue: 8 });
+  assert.strictEqual(c2.value, 4);
+  assert.strictEqual(c2.ownerSeat, 0);
+
+  const c3 = cubeState({ cubeValue: 8, cubeOwnerSeat: '1' });
+  assert.strictEqual(c3.value, 8);
+  assert.strictEqual(c3.owner, 1);
+  assert.strictEqual(c3.ownerSeat, 1);
+
+  const offerObj = { cube: 1, seat: 1, doubleOffer: { by: 0, value: 2 } };
+  const co = cubeState(offerObj);
+  assert.strictEqual(co.value, 1);
+  assert.strictEqual(co.pendingOffer, true);
+  assert.strictEqual(co.offeredBySeat, 0);
+  assert.strictEqual(co.offer.value, 2);
+  assert.strictEqual(co.offeredTo, 1);
+  assert.strictEqual(cubeOfferedToMe(offerObj), true);
+  assert.strictEqual(cubeOfferedToMe({ ...offerObj, seat: 0 }), false);
+
+  const offerBy1 = { seat: 0, cubeOffer: 1 };
+  assert.strictEqual(cubeState(offerBy1).pendingOffer, true);
+  assert.strictEqual(cubeState(offerBy1).offeredBySeat, 1);
+  assert.strictEqual(cubeOfferedToMe(offerBy1), true);
+
+  const offerBool = { seat: 0, doubleOffer: true, doubleOfferBy: 1 };
+  assert.strictEqual(cubeState(offerBool).offeredBySeat, 1);
+  assert.strictEqual(cubeOfferedToMe(offerBool), true);
+});
+
+test('BackgammonClient cube actions hit /double /accept /decline with version+requestId and bounded retry semantics', async () => {
+  let mode = 'offer_ok';
+  const state = { v: 5, game: baseGame('gcube', 5, { seat: 0, turn: 0, dice: [], cube: 1 }) };
+  const t = makeFakeTransport(async (rec) => {
+    if (rec.method === 'GET' && rec.path === '/api/369tables/backgammon/gcube') {
+      return res(200, { ok: true, game: state.game });
+    }
+    if (rec.method === 'POST' && rec.path === '/api/369tables/backgammon/gcube/double') {
+      if (mode === 'offer_ok') {
+        state.game = { ...state.game, version: state.v = state.v + 1, doubleOffer: { by: 0, value: 2 }, cube: 1 };
+        return res(200, { ok: true, game: state.game });
+      }
+      if (mode === 'stale_then_ok') {
+        if (state.game.version < 7) {
+          state.game = { ...state.game, version: 7 };
+          return res(409, { ok: false, error: 'stale_game' });
+        }
+        state.game = { ...state.game, version: 8 };
+        return res(200, { ok: true, game: state.game });
+      }
+      if (mode === 'viewing_then_ok') {
+        if (state.game.version < 9) {
+          state.game = { ...state.game, version: 9 };
+          return res(409, { ok: false, error: 'viewing_roll', until: Date.now() + 5 });
+        }
+        return res(200, { ok: true, game: state.game });
+      }
+      if (mode === 'cannot_double') {
+        return res(409, { ok: false, error: 'cannot_double' });
+      }
+    }
+    if (rec.method === 'POST' && rec.path === '/api/369tables/backgammon/gcube/accept') {
+      if (mode === 'accept_ok') {
+        state.game = { ...state.game, version: state.game.version + 1, cube: 2, cubeOwner: 1, doubleOffer: null };
+        return res(200, { ok: true, game: state.game });
+      }
+      return res(409, { ok: false, error: 'no_double_offer' });
+    }
+    if (rec.method === 'POST' && rec.path === '/api/369tables/backgammon/gcube/decline') {
+      if (mode === 'decline_ok') {
+        state.game = { ...state.game, version: state.game.version + 1, status: 'finished', winner: 0, doubleOffer: null };
+        return res(200, { ok: true, game: state.game });
+      }
+      return res(409, { ok: false, error: 'no_double_offer' });
+    }
+    return res(404, { ok: false, error: 'not_found' });
+  });
+
+  const { client } = makeClientWithFakes({ t });
+  try {
+    client.gameId = 'gcube';
+    client._resetStoreForNewGame('gcube');
+
+    const rOffer = await client.double();
+    assert.strictEqual(rOffer.ok, true);
+    const dPosts1 = t.calls.filter(c => c.method === 'POST' && c.path.endsWith('/double'));
+    assert.strictEqual(dPosts1.length, 1);
+    assert.strictEqual(dPosts1[0].body.version, 5);
+    assert.match(dPosts1[0].body.requestId, /^[a-zA-Z0-9_-]{16,100}$/);
+    assert.strictEqual(rOffer.requestId, dPosts1[0].body.requestId);
+    assert.strictEqual(rOffer.cube.pendingOffer, true);
+    assert.strictEqual(rOffer.cube.offer.value, 2);
+
+    mode = 'cannot_double';
+    const cBefore = t.calls.filter(c => c.method === 'POST' && c.path.endsWith('/double')).length;
+    const rNo = await client.double({ refresh: false });
+    assert.strictEqual(rNo.ok, false);
+    assert.strictEqual(rNo.status, 409);
+    assert.strictEqual(rNo.error, 'cannot_double');
+    assert.deepStrictEqual(rNo.raw, { ok: false, error: 'cannot_double' });
+    assert.strictEqual(rNo.postsSent, 1, 'cannot_double is never retried');
+    const cAfterPosts = t.calls.filter(c => c.method === 'POST' && c.path.endsWith('/double'));
+    assert.strictEqual(cAfterPosts.length - cBefore, 1);
+    assert.notStrictEqual(cAfterPosts[cAfterPosts.length - 1].body.requestId, dPosts1[0].body.requestId, 'new requestId per call');
+
+    const beforeInv = t.calls.filter(c => c.method === 'POST').length;
+    const rInv = await client.double({ requestId: 'bad' });
+    assert.strictEqual(rInv.ok, false);
+    assert.strictEqual(rInv.error, 'invalid_request_id');
+    assert.strictEqual(t.calls.filter(c => c.method === 'POST').length, beforeInv);
+
+    mode = 'stale_then_ok';
+    state.game = { ...state.game, version: 6, doubleOffer: null };
+    const rStale = await client.double();
+    assert.strictEqual(rStale.ok, true, 'stale_game retried after re-GET: ' + JSON.stringify(rStale));
+    assert.strictEqual(rStale.staleGameRetries, 1);
+
+    mode = 'viewing_then_ok';
+    state.game = { ...state.game, version: 8, doubleOffer: null };
+    const rView = await client.double({ maxViewingRollAttempts: 3 });
+    assert.strictEqual(rView.ok, true, 'viewing_roll retried after re-GET: ' + JSON.stringify(rView));
+    assert.strictEqual(rView.viewingRollRetries, 1);
+
+    const rAccNo = await client.acceptDouble();
+    assert.strictEqual(rAccNo.ok, false);
+    assert.strictEqual(rAccNo.status, 409);
+    assert.strictEqual(rAccNo.error, 'no_double_offer');
+    assert.deepStrictEqual(rAccNo.raw, { ok: false, error: 'no_double_offer' });
+    mode = 'accept_ok';
+    const rAcc = await client.acceptDouble();
+    assert.strictEqual(rAcc.ok, true);
+    assert.strictEqual(rAcc.cube.value, 2);
+    assert.strictEqual(rAcc.cube.ownerSeat, 1);
+    const accPosts = t.calls.filter(c => c.method === 'POST' && c.path.endsWith('/accept'));
+    assert.strictEqual(accPosts.length, 2);
+    assert.ok(accPosts.every(p => p.body.requestId && typeof p.body.version === 'number'));
+
+    const rDecNo = await client.declineDouble();
+    assert.strictEqual(rDecNo.ok, false);
+    assert.strictEqual(rDecNo.error, 'no_double_offer');
+    mode = 'decline_ok';
+    const rDec = await client.declineDouble();
+    assert.strictEqual(rDec.ok, true);
+    assert.strictEqual(rDec.game.status, 'finished');
+    assert.strictEqual(rDec.game.winner, 0);
+    const decPosts = t.calls.filter(c => c.method === 'POST' && c.path.endsWith('/decline'));
+    assert.strictEqual(decPosts.length, 2);
+    assert.strictEqual(t.stats.loginCount, 0);
+  } finally {
+    await client.close('unit_cube_done');
+  }
 });

@@ -94,11 +94,11 @@ function chatBoxRows(state, innerW, innerH, ascii) {
 }
 
 function renderCompactChess(state, o) {
-  const { cols, rows, p } = o;
+  const { cols, rows, ascii, p } = o;
   const g = state.game || {};
   const board = Array.isArray(g.board) ? g.board : [];
   const lines = [];
-  lines.push(leftRight(p.title('369 TABLES > Chess (compact)'), `[${p.theme}]`, cols));
+  lines.push(leftRight(p.title('369 TABLES > Chess (compact)'), p.accent ? p.accent(`[${p.theme}]`) : `[${p.theme}]`, cols));
   lines.push(truncateVisible(`ID:${cleanText(g.id || state.gameId || '?')} ${g.status || '?'} v${g.version ?? '?'}`, cols));
   lines.push(truncateVisible(`Turn: ${chessTurnText(g)} Check:${g.check ? 'yes' : 'no'}`, cols));
   for (let r = 0; r < 8; r++) {
@@ -106,17 +106,32 @@ function renderCompactChess(state, o) {
     const cells = [];
     for (let c = 0; c < 8; c++) {
       const cell = rowArr[c];
-      cells.push(cell ? chessPieceGlyph(cell.type, cell.color, true) : '.');
+
+      const ch = cell ? chessPieceGlyph(cell.type, cell.color, ascii) : ((r + c) % 2 === 1 ? '.' : ' ');
+      cells.push(`[${ch}]`);
     }
     lines.push(truncateVisible(`${8 - r} ${cells.join(' ')}`, cols));
   }
-  lines.push('  a b c d e f g h');
+
+  lines.push(truncateVisible('   ' + FILES.split('').join('   '), cols));
   if (state.inputMode === 'move') lines.push(truncateVisible(`Move: ${state.moveInput}_`, cols));
   else if (state.inputMode === 'chat') lines.push(truncateVisible(`Chat: ${state.chatInput}_ (${String(state.chatInput || '').length}/120)`, cols));
   else lines.push(truncateVisible(`Cur:${cursorSquare(state)} Sel:${state.selected || '-'}`, cols));
   lines.push(truncateVisible(`Status: ${cleanText(state.statusLine || '')}`, cols));
-  lines.push(truncateVisible('Type e2e4+Enter Arrows+Enter Tab:chat Esc:lobby q:quit', cols));
-  return composeScreenGrid(lines, cols, rows, (typeof ascii !== "undefined" ? ascii : o.ascii));
+  lines.push(truncateVisible('e2e4+Enter Arrows+Enter Tab:chat Esc:lobby q:quit', cols));
+  return composeScreenGrid(lines, cols, rows, ascii);
+}
+
+function cell5(l, ch, r) {
+  return `${l} ${ch} ${r}`;
+}
+
+function isChessCaptureTarget(movesToSq, occupant, moverColor) {
+  if (Array.isArray(movesToSq) && movesToSq.some(m => m && (
+    m.capture || m.captured || m.capturedPiece ||
+    (typeof m.flags === 'string' && (m.flags.includes('c') || m.flags.includes('e')))
+  ))) return true;
+  return Boolean(occupant && occupant.color && (!moverColor || occupant.color !== moverColor));
 }
 
 function renderChess(state = {}, opts = {}) {
@@ -133,96 +148,166 @@ function renderChess(state = {}, opts = {}) {
   const selSq = state.selected || null;
   const legal = Array.isArray(g.legal) ? g.legal : [];
 
+  const fromLegal = selSq ? legal.filter(m => m && m.from === selSq) : [];
+  const targetMoves = new Map();
+  for (const m of fromLegal) {
+    if (!m || !m.to) continue;
+    if (!targetMoves.has(m.to)) targetMoves.set(m.to, []);
+    targetMoves.get(m.to).push(m);
+  }
+  const selRc = selSq ? squareToRowCol(selSq) : null;
+  const selRowArr = selRc && Array.isArray(board[selRc.row]) ? board[selRc.row] : null;
+  const selPiece = selRowArr ? (selRowArr[selRc.col] || null) : null;
+  const moverColor = (selPiece && selPiece.color) || g.color || null;
+
   const lines = [];
-  lines.push(leftRight(p.title(ascii ? '369 TABLES > Chess' : '369 TABLES ▸ Chess'), p.accent(`[${p.theme}]`), cols));
   const youColor = g.color === 'b' ? 'Black' : (g.color === 'w' ? 'White' : '?');
-  lines.push(truncateVisible(`Game ${cleanText(g.id || state.gameId || '?')} | ${cleanText(g.status || '?')} | You: ${youColor} | v${g.version ?? '?'}${state.syncText ? ' | ' + cleanText(state.syncText) : ''}`, cols));
-  lines.push(hr(cols, ascii, p));
+  const headTitle = p.title(ascii ? '369 TABLES > Chess' : '369 TABLES ▸ Chess');
+  const headInfo = `${cleanText(g.status || '?')} You:${youColor} v${g.version ?? '?'}`;
+  lines.push(leftRight(headTitle + ' ' + (p.muted ? p.muted(headInfo) : headInfo), p.accent(`[${p.theme}]`), cols));
 
   const footerLines = 3;
-  const mainH = Math.max(14, rows - 3 - footerLines);
-  const leftW = 32;
+  const mainH = rows - 1 - footerLines;
+  const leftW = 46;
   const rightW = cols - leftW - 1;
+  const cellInnerW = leftW - 2;
 
-  const topFiles = '   ' + FILES.split('').map((_, i) => {
-    const colLetter = flipped ? FILES[7 - i] : FILES[i];
-    return ' ' + colLetter + ' ';
-  }).join('');
-  const fileRow = p.muted ? p.muted(topFiles) : topFiles;
+  const twoLine = mainH >= 20;
+  const boardBoxH = twoLine ? Math.min(mainH, 20) : Math.min(mainH, 12);
+
+  const fileLetters = [];
+  for (let i = 0; i < 8; i++) fileLetters.push(FILES[flipped ? 7 - i : i]);
+
+  const fileRowPlain = padVisible('    ' + fileLetters.join('    '), cellInnerW);
+  const fileRow = p.muted ? p.muted(fileRowPlain) : fileRowPlain;
 
   const rankLines = [];
   for (let dr = 0; dr < 8; dr++) {
     const br = flipped ? (7 - dr) : dr;
     const rankLabel = String(8 - br);
-    let cells = '';
+    const rowArr = Array.isArray(board[br]) ? board[br] : [];
+    const glyphCells = [];
+    const subCells = [];
     for (let dc = 0; dc < 8; dc++) {
       const bc = flipped ? (7 - dc) : dc;
       const sq = squareName(br, bc);
-      const rowArr = Array.isArray(board[br]) ? board[br] : [];
       const cellObj = rowArr[bc] || null;
       const glyph = cellObj ? chessPieceGlyph(cellObj.type, cellObj.color, ascii) : ((br + bc) % 2 === 1 ? '.' : ' ');
-      let cellStr;
-      if (sq === selSq) {
-        cellStr = `[${glyph}]`;
-      } else if (sq === curSq) {
-        cellStr = p.noColor ? `{${glyph}}` : ` ${glyph} `;
+      const sub = cellObj ? chessPieceGlyph(cellObj.type, cellObj.color, true) : ' ';
+      const isCur = sq === curSq;
+      const isSel = sq === selSq;
+      const tMoves = targetMoves.get(sq);
+      const isTarget = Boolean(selSq && tMoves && tMoves.length);
+      const isCap = isTarget && isChessCaptureTarget(tMoves, cellObj, moverColor);
+
+      let gRaw, sRaw;
+      if (isCur) {
+        gRaw = cell5('[', glyph, ']');
+        sRaw = cell5('[', sub, ']');
+      } else if (isTarget && !isSel) {
+        gRaw = isCap ? cell5('*', glyph, '*') : cell5('(', glyph, ')');
+        sRaw = cell5(' ', sub, ' ');
       } else {
-        cellStr = ` ${glyph} `;
+        gRaw = cell5(' ', glyph, ' ');
+        sRaw = cell5(' ', sub, ' ');
       }
-      if (sq === curSq && !p.noColor) cells += p.sel(cellStr);
-      else if (cellObj && cellObj.color === 'w' && !p.noColor) cells += p.good(cellStr);
-      else if (cellObj && cellObj.color === 'b' && !p.noColor) cells += p.accent2 ? p.accent2(cellStr) : cellStr;
-      else if (sq !== selSq && sq !== curSq && p.dim && glyph === '.') cells += p.dim(cellStr);
-      else cells += cellStr;
+
+      let styleFn = s => s;
+      if (isSel) {
+        styleFn = s => p.sel(s);
+      } else if (isCur) {
+        styleFn = s => (!p.noColor && p.bold ? p.bold(s) : s);
+      } else if (isTarget) {
+        styleFn = s => (!p.noColor ? (isCap && p.warn ? p.warn(s) : p.good(s)) : s);
+      } else if (cellObj) {
+        styleFn = s => (!p.noColor ? (cellObj.color === 'w' ? p.title(s) : (p.accent2 ? p.accent2(s) : p.muted(s))) : s);
+      } else if (glyph === '.' && !p.noColor && p.dim) {
+        styleFn = s => p.dim(s);
+      }
+      glyphCells.push(styleFn(gRaw));
+      subCells.push(styleFn(sRaw));
     }
-    const line = `${rankLabel}  ${cells}  ${rankLabel}`;
-    rankLines.push(line);
+    rankLines.push({ glyph: `${rankLabel} ${glyphCells.join('')} ${rankLabel}`, sub: `${rankLabel} ${subCells.join('')} ${rankLabel}` });
   }
 
-  const boardInner = [fileRow, ...rankLines, fileRow];
-  const boardBox = borderBox(boardInner, leftW, 12, { title: flipped ? 'Board (flipped)' : 'Board', ascii, p });
-
-  const legalBoxH = Math.max(4, mainH - 12);
-  const fromLegal = selSq ? legal.filter(m => m && m.from === selSq) : [];
-  const lInnerH = legalBoxH - 2;
-  const lRows = [];
-  if (selSq) {
-    const targets = Array.from(new Set(fromLegal.map(m => m.to)));
-    lRows.push(truncateVisible(`From ${selSq}: ${targets.length ? targets.join(' ') : '(no legal targets)'}`, leftW - 2));
-    for (const m of fromLegal.slice(0, lInnerH - 1)) {
-      lRows.push(truncateVisible(`  ${m.from}${m.to}${m.promotion ? '=' + m.promotion : ''}`, leftW - 2));
-    }
-  } else {
-    lRows.push(truncateVisible(`Legal moves: ${legal.length}`, leftW - 2));
-    for (const m of legal.slice(0, Math.max(0, lInnerH - 1))) {
-      lRows.push(truncateVisible(`  ${m.from}${m.to}${m.promotion ? '=' + m.promotion : ''}`, leftW - 2));
-    }
+  const boardInner = [fileRow];
+  for (const r of rankLines) {
+    boardInner.push(r.glyph);
+    if (twoLine) boardInner.push(r.sub);
   }
-  while (lRows.length < lInnerH) lRows.push('');
-  const legalBox = borderBox(lRows, leftW, legalBoxH, { title: selSq ? `Legal from ${selSq}` : 'Legal preview', ascii, p });
-  const leftAll = boardBox.concat(legalBox).slice(0, mainH);
+  boardInner.push(fileRow);
+  const boardBox = borderBox(boardInner, leftW, boardBoxH, { title: flipped ? 'Board (flipped)' : 'Board', ascii, p });
+
+  const leftAll = boardBox.slice(0, mainH);
+  const leftExtra = mainH - leftAll.length;
+  if (leftExtra >= 4) {
+    const legendRows = [
+      '[ ] cursor   rev=sel',
+      '( ) quiet target',
+      '* * capture',
+      'sub: K white k black',
+      '     (K/Q/R/B/N/P)',
+      'ascii: letters only',
+    ];
+    const legendBox = borderBox(legendRows, leftW, leftExtra, { title: 'Markers', ascii, p });
+    leftAll.push(...legendBox);
+  }
   while (leftAll.length < mainH) leftAll.push(' '.repeat(leftW));
 
-  const infoH = Math.max(8, Math.min(mainH - 6, 10));
-  const chatH = mainH - infoH;
+  const legalH = mainH >= 24 ? 6 : 4;
+  const infoH = Math.max(8, Math.min(10, mainH - legalH - 5));
+  const chatH = mainH - infoH - legalH;
   const players = chessPlayersList(g.players);
   const whiteP = players.find(pl => pl.color === 'w') || players[0] || {};
   const blackP = players.find(pl => pl.color === 'b') || players[1] || {};
   const cap = computeCapturedPieces(board);
   const hist = Array.isArray(g.history) ? g.history : [];
-  const sanLines = sanWrappedLines(hist, rightW - 2, 3);
+  const sanBudget = Math.max(1, (infoH - 2) - 5);
+  const sanLines = sanWrappedLines(hist, rightW - 4, sanBudget);
   const iRows = [];
-  iRows.push(truncateVisible(`Turn: ${chessTurnText(g)} | Check: ${g.check ? 'YES (check!)' : 'no'}`, rightW - 2));
-  iRows.push(truncateVisible(`W: ${formatPlayerName(whiteP, '?')}  B: ${formatPlayerName(blackP, '?')}${g.botThinking ? ' | bot thinking...' : ''}`, rightW - 2));
+  const turnName = g.turn === 'b' ? 'Black' : (g.turn === 'w' ? 'White' : String(g.turn || '?'));
+  const myTurn = (g.turn === 'w' || g.turn === 'b') && g.turn === g.color;
+  iRows.push(truncateVisible(`Turn: ${turnName}${myTurn ? ' (you)' : ''} Check: ${g.check ? 'YES' : 'no'}`, rightW - 2));
+  iRows.push(truncateVisible(`W: ${formatPlayerName(whiteP, '?')} B: ${formatPlayerName(blackP, '?')}${g.botThinking ? ' ..bot' : ''}`, rightW - 2));
   iRows.push(truncateVisible(`Captured by White: ${capGlyphs(cap.capturedByWhite, 'b', ascii)}`, rightW - 2));
   iRows.push(truncateVisible(`Captured by Black: ${capGlyphs(cap.capturedByBlack, 'w', ascii)}`, rightW - 2));
   iRows.push(truncateVisible(`SAN (${hist.length}):`, rightW - 2));
   for (const sl of sanLines) iRows.push(truncateVisible('  ' + sl, rightW - 2));
   while (iRows.length < infoH - 2) iRows.push('');
-  const infoBox = borderBox(iRows, rightW, infoH, { title: 'Position / SAN / Captured', ascii, p });
-  const cRows = chatBoxRows(state, rightW - 2, chatH - 2, ascii);
+  const infoBox = borderBox(iRows.slice(0, infoH - 2), rightW, infoH, { title: 'Info / SAN / Captured', ascii, p });
+
+  const lInnerW = rightW - 2;
+  const lInnerH = Math.max(1, legalH - 2);
+  const lRows = [];
+  if (selSq) {
+    const targets = Array.from(targetMoves.keys());
+    const qCount = targets.filter(t => {
+      const rc = squareToRowCol(t);
+      const occ = rc && Array.isArray(board[rc.row]) ? board[rc.row][rc.col] : null;
+      return !isChessCaptureTarget(targetMoves.get(t), occ, moverColor);
+    }).length;
+    const capCount = targets.length - qCount;
+    lRows.push(truncateVisible(`From ${selSq}: ${targets.length ? targets.join(' ') : '(no legal targets)'}`, lInnerW));
+    if (lInnerH >= 2 && targets.length) {
+      lRows.push(truncateVisible(`quiet:${qCount} cap:${capCount}`, lInnerW));
+    }
+    for (const m of fromLegal) {
+      if (lRows.length >= lInnerH) break;
+      lRows.push(truncateVisible(`  ${m.from}${m.to}${m.promotion ? '=' + m.promotion : ''}`, lInnerW));
+    }
+  } else {
+    lRows.push(truncateVisible(`Legal moves: ${legal.length}`, lInnerW));
+    for (const m of legal) {
+      if (lRows.length >= lInnerH) break;
+      lRows.push(truncateVisible(`  ${m.from}${m.to}${m.promotion ? '=' + m.promotion : ''}`, lInnerW));
+    }
+  }
+  while (lRows.length < lInnerH) lRows.push('');
+  const legalBox = borderBox(lRows.slice(0, lInnerH), rightW, legalH, { title: selSq ? `Legal from ${selSq}` : 'Legal preview', ascii, p });
+
+  const cRows = chatBoxRows(state, lInnerW, Math.max(1, chatH - 2), ascii);
   const chatBox = borderBox(cRows, rightW, chatH, { title: `Chat (${(state.chat && state.chat.messages ? state.chat.messages.length : 0)})`, ascii, p });
-  const rightAll = infoBox.concat(chatBox).slice(0, mainH);
+  const rightAll = infoBox.concat(legalBox, chatBox).slice(0, mainH);
   while (rightAll.length < mainH) rightAll.push(' '.repeat(rightW));
 
   for (let i = 0; i < mainH; i++) {
@@ -238,11 +323,11 @@ function renderChess(state = {}, opts = {}) {
     const s = `Chat input: ${cleanText(state.chatInput || '')}_  (${len}/120 | Enter: send | Esc: unfocus)`;
     lines.push(truncateVisible(len > 120 && p.bad ? p.bad(s) : s, cols));
   } else {
-    lines.push(truncateVisible(`Cursor: ${curSq}  Selected: ${selSq || '(none)'}  [X]=selected${p.noColor ? '  {X}=cursor' : '  reverse=cursor'}`, cols));
+    lines.push(truncateVisible(`Cur:${curSq} Sel:${selSq || '-'}  []=cur rev=sel ()=quiet *=cap`, cols));
   }
-  lines.push(truncateVisible('Arrows:cur Enter:sel e2e4:type Tab:chat r:ref v:flip Esc:lobby t:theme q:quit', cols));
+  lines.push(truncateVisible('Arrows:cur Enter:sel e2e4 Tab:chat r:ref v:flip Esc:lobby t:theme q:quit', cols));
 
-  return composeScreenGrid(lines, cols, rows, (typeof ascii !== "undefined" ? ascii : o.ascii));
+  return composeScreenGrid(lines, cols, rows, ascii);
 }
 
 function createChessScreen(ctx, options = {}) {
