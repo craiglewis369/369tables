@@ -330,6 +330,185 @@ test('Backgammon screen d/a/x keys call cube handles, surface exact server error
   assert.ok(renders > 0);
 });
 
+test('Backgammon prototype full layout: row slots, headers, >/* labels, views, center, status, chat strip, keys (no undo)', () => {
+  const fixtureState = () => ({
+    ...FIXTURES.backgammon,
+    game: bgFixture(),
+    selectedMove: 0,
+    inputMode: 'none',
+    viewMode: 'checkers',
+    chat: { messages: [{ name: 'Bot', text: 'Good luck' }], canSend: true },
+    supportsChat: true,
+  });
+
+  const out = renderBackgammon(fixtureState(), { cols: 80, rows: 24, theme: 'Midnight', env: {} });
+  assertGrid(out, 80, 24, 'prototype 80x24 color');
+  const lines = out.split('\n');
+  const plain = lines.map(l => stripAnsi(l));
+  const s = stripAnsi(out);
+
+  assert.ok(plain[0].includes('BACKGAMMON'), 'r1 title present');
+  assert.ok(!plain.some(l => /[┌┐└┘]/.test(l)), 'no unicode box borders around board');
+  assert.ok(!s.includes('Board (points'), 'obsolete boxed board title removed');
+  assert.ok(!s.includes('Legal ('), 'no right-pane legal list below width 110');
+
+  assert.ok(plain[1].startsWith(' X  '), `r2 seat0 tag X header: ${plain[1]}`);
+  assert.ok(plain[1].includes('Pips ') && plain[1].includes('< TURN'), 'r2 header has Pips and < TURN');
+  assert.ok(plain[1].includes('24 -> 1') && plain[1].includes('5K chips'), 'r2 direction and cosmetic chip label');
+  assert.ok(plain[2].startsWith(' O  '), `r3 seat1 tag O header: ${plain[2]}`);
+  assert.ok(plain[2].includes('Pips ') && plain[2].includes('1 -> 24') && !plain[2].includes('< TURN'), 'r3 seat1 not turn');
+
+  const cellsOf = row => Array.from({ length: 13 }, (_, k) => row.slice(2 + k * 5, 2 + (k + 1) * 5).trim());
+  assert.deepEqual(cellsOf(plain[3]), ['13', '14', '15', '16', '17', '18', 'BAR', '19', '20', '21', '22', '23', '24']);
+
+  assert.deepEqual(cellsOf(plain[15]), ['12', '11', '10', '9', '>8', '7', 'BAR', '6', '*5', '4', '3', '2', '1']);
+  assert.ok(plain[15].includes('>8') && plain[15].includes('*5'), 'label row has >srcNum and *tgtNum');
+  assert.ok(out.includes('48;5;114'), 'selected label uses prototype green bg (palette idx 2 = 114)');
+
+  const slotAt = (row, k) => row.slice(2 + k * 5, 2 + (k + 1) * 5);
+  assert.ok(slotAt(plain[14], 4).includes('X'), 'h=1 (r15) checker on point 8');
+  assert.ok(slotAt(plain[12], 4).includes('X'), 'h=3 (r13) checker on point 8');
+  assert.equal(slotAt(plain[11], 4).trim(), '', 'h=4 (r12) blank on 3-stack');
+  assert.equal(slotAt(plain[10], 4).trim(), '', 'h=5 (r11) blank on 3-stack');
+
+  assert.ok(plain[9].includes('Dice') && plain[9].includes('> source') && plain[9].includes('* target'), `center row: ${plain[9]}`);
+  assert.ok(plain[9].includes('Turn ') && plain[9].includes('cosmetic fallback'), 'center row Turn + cosmetic note');
+  assert.ok(plain[16].includes('Move 1/'), `status Move i/n: ${plain[16]}`);
+  assert.ok(plain[16].includes('8/5') && plain[16].includes('(3)'), 'status from/to (die)');
+  const chatStrip = plain.slice(17, 22).join('\n');
+  assert.ok(chatStrip.includes('Chat') && chatStrip.includes('Good luck') && chatStrip.includes('Tab'), `chat strip r18-r22: ${chatStrip}`);
+  assert.ok(plain[22].includes('v:') && plain[22].includes('d/a/x') && plain[22].includes('u:refetch') && plain[22].includes('Tab') && plain[22].includes('Esc') && plain[22].includes('q:quit'), `keys footer: ${plain[22]}`);
+  assert.ok(!/undo/i.test(s) && !plain[22].includes('U:'), 'no undo in footer (live server has none)');
+
+  const typing = renderBackgammon({ ...fixtureState(), inputMode: 'chat', chatInput: 'gg wp' }, { cols: 80, rows: 24, noColor: true, env: {} });
+  const typingLines = stripAnsi(typing).split('\n');
+  assert.ok(typingLines.slice(17, 22).join('\n').includes('(5/120)'), 'chat input shows 120 counter');
+
+  const barLegal = { ...fixtureState(), game: { ...bgFixture(), legal: [{ from: 24, to: 4, die: 2 }, { from: 4, to: 24, die: 1 }] } };
+  const barOut = stripAnsi(renderBackgammon(barLegal, { cols: 80, rows: 24, noColor: true, env: {} })).split('\n')[16];
+  assert.ok(barOut.includes('BAR/5 (2)'), `BAR/5 format: ${barOut}`);
+  const offOut = stripAnsi(renderBackgammon({ ...barLegal, selectedMove: 1 }, { cols: 80, rows: 24, noColor: true, env: {} })).split('\n')[16];
+  assert.ok(offOut.includes('5/OFF (1)'), `5/OFF format: ${offOut}`);
+  const endTurn = stripAnsi(renderBackgammon({ ...fixtureState(), game: { ...bgFixture(), legal: [], dice: [2], rolled: true } }, { cols: 80, rows: 24, noColor: true, env: {} }));
+  assert.ok(endTurn.includes('Enter  End turn'), 'end turn when rolled+no legal');
+  const rollOut = stripAnsi(renderBackgammon({ ...fixtureState(), game: { ...bgFixture(), legal: [], dice: [], rolled: false } }, { cols: 80, rows: 24, noColor: true, env: {} }));
+  assert.ok(rollOut.includes('Enter  Roll for Alice'), 'roll for name when not rolled');
+  const winOut = stripAnsi(renderBackgammon({ ...fixtureState(), game: { ...bgFixture(), status: 'finished', winner: 0 } }, { cols: 80, rows: 24, noColor: true, env: {} }));
+  assert.ok(winOut.includes('Alice wins!'), 'win text when finished');
+
+  const wide = stripAnsi(renderBackgammon(fixtureState(), { cols: 120, rows: 30, noColor: true, env: {} }));
+  assert.ok(wide.includes('Legal ('), 'right pane shown at width >= 110');
+  const w100 = stripAnsi(renderBackgammon(fixtureState(), { cols: 100, rows: 30, noColor: true, env: {} }));
+  assert.ok(!w100.includes('Legal ('), 'no right pane at width 100 (<110)');
+});
+
+test('Backgammon prototype VALUES (X5K/O1K + real denominations) and COUNTS (Xx5/XxN + >5 cap) views', () => {
+  const baseState = { ...FIXTURES.backgammon, game: bgFixture(), selectedMove: 0, inputMode: 'none', chat: [] };
+
+  const vOut = renderBackgammon({ ...baseState, viewMode: 'values' }, { cols: 80, rows: 24, theme: 'Midnight', env: {} });
+  assertGrid(vOut, 80, 24, 'values 80x24');
+  const vPlain = stripAnsi(vOut);
+  assert.ok(vPlain.includes('X5K') && vPlain.includes('O1K'), 'VALUES contains X5K and O1K cells');
+  assert.ok(vPlain.split('\n')[1].includes('5K chips'), 'header contains 5K chips in cosmetic fallback');
+  assert.ok(vPlain.includes('(cosmetic fallback)'), 'cosmetic-fallback note in center row when values cosmetic');
+
+  const realState = { ...baseState, viewMode: 'values', game: { ...bgFixture(), checkerValues: [2000, 500] } };
+  const rOut = renderBackgammon(realState, { cols: 80, rows: 24, theme: 'Midnight', env: {} });
+  const rPlain = stripAnsi(rOut);
+  assert.ok(rPlain.includes('X2K') && rPlain.includes('O500'), 'VALUES uses real per-checker values from state');
+  assert.ok(rPlain.split('\n')[1].includes('2K chips'), 'header uses real denomination chips label');
+  assert.ok(!rPlain.includes('cosmetic fallback'), 'no cosmetic fallback note when real denominations present');
+
+  const cOut = renderBackgammon({ ...baseState, viewMode: 'counts' }, { cols: 80, rows: 24, noColor: true, env: {} });
+  const cPlain = stripAnsi(cOut);
+  assert.ok(cPlain.includes('Xx5') && /Xx\d/.test(cPlain), `COUNTS contains Xx5 / XxN: ${cPlain.split('\n')[14]}`);
+
+  const b6 = new Array(24).fill(0);
+  b6[13] = 6; b6[2] = -7;
+  const g6 = { ...bgFixture(), board: b6, bar: [0, 0], legal: [] };
+  for (const vm of ['checkers', 'values']) {
+    const o6 = stripAnsi(renderBackgammon({ game: g6, viewMode: vm }, { cols: 80, rows: 24, ascii: vm === 'checkers', noColor: true, env: {} }));
+    assert.ok(o6.includes('Xx6'), `${vm} h=5 cap Xx6 present`);
+    assert.ok(o6.includes('Ox7'), `${vm} h=5 cap Ox7 present`);
+  }
+
+  const ckAscii = stripAnsi(renderBackgammon({ ...baseState, viewMode: 'checkers' }, { cols: 80, rows: 24, ascii: true, env: {} }));
+  assert.ok(ckAscii.includes('(X)') && ckAscii.includes('(O)'), 'ascii (X)/(O) cells present');
+  assertAsciiOnly(ckAscii, 'ascii checkers board');
+  const ckUni = stripAnsi(renderBackgammon({ ...baseState, viewMode: 'checkers' }, { cols: 80, rows: 24, ascii: false, env: {} }));
+  assert.ok(ckUni.includes('● X') && ckUni.includes('○ O') && ckUni.includes('·'), 'unicode checkers glyphs and middle-dot');
+});
+
+test('Backgammon prototype exact grids at 80x24, 100x30, 76x22, 64x20, 50x16 + compact below 62x20, noColor zero SGR, ascii zero unicode', () => {
+  const sizes = [[80, 24], [100, 30], [76, 22], [64, 20], [50, 16], [62, 20], [120, 30]];
+  const hostileGame = {
+    ...bgFixture(),
+    players: [{ name: 'Ålîcë~é', username: 'a' }, { name: 'Bó·t●', username: 'b' }],
+    legal: [{ from: 7, to: 4, die: 3 }, { from: -1, to: 23, die: 6 }, { from: 5, to: 25, die: 2 }],
+    bar: [2, 3],
+  };
+  const states = [
+    { game: hostileGame, selectedMove: 0, viewMode: 'checkers', chat: { messages: [{ name: 'Bó·t●', text: 'héllo — 世界 ● ·' }], canSend: true }, statusLine: 'státus ✓', inputMode: 'none' },
+    { game: hostileGame, selectedMove: 1, viewMode: 'values', chat: [{ name: 'Å', text: 'é' }], statusLine: '', inputMode: 'chat', chatInput: 'héllo wörld ●' },
+    { game: hostileGame, selectedMove: 2, viewMode: 'counts', chat: [], statusLine: 'x', inputMode: 'move', moveInput: '8/5' },
+    { game: { ...hostileGame, status: 'finished', winner: 1 }, viewMode: 'values', chat: [] },
+  ];
+  const themes = ['Midnight', 'Phosphor', 'Amber', 'Monochrome'];
+
+  for (const [cols, rows] of sizes) {
+    for (let si = 0; si < states.length; si++) {
+      for (const variant of [{}, { noColor: true }, { ascii: true }, { ascii: true, noColor: true }, { theme: 'Monochrome' }, { env: { NO_COLOR: '1' } }]) {
+        const theme = variant.theme || 'Midnight';
+        const env = variant.env || {};
+        const out = renderBackgammon(states[si], { cols, rows, theme, env, ...variant });
+        const label = `bg ${cols}x${rows} st${si} ${JSON.stringify(variant)}`;
+        assertGrid(out, cols, rows, label);
+        if (variant.noColor || variant.theme === 'Monochrome' || (variant.env && variant.env.NO_COLOR === '1')) {
+          assert.equal((out.match(SGR_RE) || []).length, 0, `${label}: zero SGR in noColor/NO_COLOR`);
+          assert.ok(!out.includes('\x1b'), `${label}: zero ESC in noColor/NO_COLOR`);
+        }
+        if (variant.ascii && cols >= 62 && rows >= 20) {
+          assertAsciiOnly(out, label);
+          assert.ok(!/[^\x20-\x7e\n]/.test(out.replace(SGR_RE, '')), `${label}: zero unicode outside SGR`);
+        }
+      }
+    }
+  }
+
+  const nc = renderBackgammon({ ...FIXTURES.backgammon, game: bgFixture(), selectedMove: 0, viewMode: 'checkers', chat: { messages: [{ name: 'Bot', text: 'hi' }] } }, { cols: 64, rows: 20, noColor: true, env: {} });
+  const ncPlain = stripAnsi(nc);
+  assert.ok(!nc.includes('\x1b'), '64x20 noColor zero SGR');
+  assert.ok(ncPlain.includes('>8') && ncPlain.includes('*5'), 'noColor >8 and *5 prefixes remain at 64x20');
+
+  const ncEnv = renderBackgammon({ ...FIXTURES.backgammon, game: bgFixture(), selectedMove: 0 }, { cols: 80, rows: 24, env: { NO_COLOR: '1' } });
+  assert.ok(!ncEnv.includes('\x1b'), 'env NO_COLOR=1 respected with zero SGR');
+
+  const comp = renderBackgammon({ ...FIXTURES.backgammon, game: bgFixture() }, { cols: 50, rows: 16, noColor: true, env: {} });
+  assertGrid(comp, 50, 16, 'compact 50x16');
+  assert.ok(stripAnsi(comp).includes('Backgammon (compact)'), '50x16 uses unchanged compact renderer');
+  const compBoundary = renderBackgammon({ ...FIXTURES.backgammon, game: bgFixture() }, { cols: 61, rows: 24, noColor: true, env: {} });
+  assert.ok(stripAnsi(compBoundary).includes('Backgammon (compact)'), 'cols 61 (<62) uses compact renderer');
+  const fullBoundary = renderBackgammon({ ...FIXTURES.backgammon, game: bgFixture() }, { cols: 62, rows: 20, noColor: true, env: {} });
+  assert.ok(!stripAnsi(fullBoundary).includes('Backgammon (compact)'), '62x20 enters prototype full renderer');
+  assertGrid(fullBoundary, 62, 20, 'full boundary 62x20');
+
+  const prevGame = {
+    ...bgFixture(),
+    cubeRules: { limit: 4, first: 'opening', funds: 'partial', timeout: 'cancel', seconds: 30, pause: 60, minimum: 1, unit: 'chips' },
+    cubeAccount: { net: 0, liability: 100, stake: 100 },
+    cubePreview: { add: [100, 100], ratios: [2, 2], pass: 100, liabilityNow: 100, liabilityAfter: 200, key: 'qk-preview-1', canOffer: true },
+  };
+  for (const [cols, rows] of [[80, 24], [100, 30], [64, 20]]) {
+    for (const variant of [{}, { ascii: true }, { noColor: true }]) {
+      const pv = renderBackgammon({ game: prevGame, cubePreviewOpen: true, statusLine: 'preview' }, { cols, rows, theme: 'Midnight', env: {}, ...variant });
+      assertGrid(pv, cols, rows, `preview overlay ${cols}x${rows} ${JSON.stringify(variant)}`);
+      const ps = stripAnsi(pv);
+      assert.ok(ps.includes('Cube preview') && ps.includes('Pass (your net): +100') && ps.includes('Confirm'), 'preview rows rendered over board');
+      if (variant.ascii) assertAsciiOnly(pv, 'preview ascii');
+    }
+  }
+});
+
 const CHESS_GLYPH_RE = /[\u2654-\u265f]/;
 const { createChessScreen } = require('../tui/screens/chess.cjs');
 

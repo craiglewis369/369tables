@@ -1069,113 +1069,335 @@ function renderCompactBackgammon(state, o) {
   return composeScreenGrid(lines, cols, rows, ascii);
 }
 
+const BG_PROTO_PALETTES = Object.freeze({
+  Midnight: [81, 221, 114, 210, 235, 239, 153],
+  Phosphor: [120, 194, 157, 84, 22, 28, 151],
+  Amber: [215, 229, 223, 209, 235, 237, 180],
+});
+
+function bgProtoColor(text, fgIdx, bgIdx, p) {
+  if (!p || p.noColor) return text;
+  const pal = BG_PROTO_PALETTES[p.theme] || BG_PROTO_PALETTES.Midnight;
+  const fg = pal[fgIdx] !== undefined ? pal[fgIdx] : 153;
+  const bg = bgIdx !== undefined && bgIdx !== null && bgIdx >= 0 ? (pal[bgIdx] !== undefined ? pal[bgIdx] : 235) : null;
+  return `\x1b[38;5;${fg}${bg === null ? '' : ';48;5;' + bg}m${text}\x1b[0m`;
+}
+
+function bgAsciiClean(str, ascii) {
+  const s = String(str === undefined || str === null ? '' : str).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ');
+  return ascii ? s.replace(/[^\x20-\x7e]/g, '') : s;
+}
+
+function bgFitPad(str, w) {
+  return padVisible(truncateVisible(String(str === undefined || str === null ? '' : str), w), w);
+}
+
+function bgMid5(str) {
+  const s = truncateVisible(String(str === undefined || str === null ? '' : str), 5);
+  const left = Math.max(0, Math.floor((5 - visibleWidth(s)) / 2));
+  return padVisible(' '.repeat(left) + s, 5);
+}
+
+function bgSeatTag(seat) {
+  return seat === 1 ? 'O' : 'X';
+}
+
+function bgCosChipLabel(seat) {
+  return seat === 1 ? '1K' : '5K';
+}
+
+function bgIsBarFromLocal(from) {
+  if (typeof from === 'string' && from.trim().toLowerCase() === 'bar') return true;
+  return isBgBarFrom(from);
+}
+
+function bgIsOffToLocal(to) {
+  if (typeof to === 'string' && to.trim().toLowerCase() === 'off') return true;
+  return isBgOffTo(to);
+}
+
+function bgPointOrNull(v) {
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 0 && n < 24 ? n : null;
+}
+
+function bgTurnCounter(g) {
+  for (const k of ['turnNumber', 'turnCount', 'moveNumber', 'ply']) {
+    const n = Number(g && g[k]);
+    if (Number.isFinite(n) && n >= 1) return Math.floor(n);
+  }
+  if (g && Array.isArray(g.moves) && g.moves.length) return g.moves.length;
+  return 1;
+}
+
+function renderFullPrototypeBackgammon(state, o, g) {
+  const { cols, rows, ascii, p } = o;
+  const board = Array.isArray(g.board) ? g.board : new Array(24).fill(0);
+  const players = playersArr(g);
+  const viewMode = bgViewMode(state);
+  const vals = deriveBgValues(g, state, ascii);
+
+  const legal = Array.isArray(g.legal) ? g.legal : [];
+  const sel = legal.length ? Math.max(0, Math.min(legal.length - 1, Number(state.selectedMove) || 0)) : 0;
+  const selMove = legal[sel] || null;
+
+  const turnSeat = (g.turn === 0 || g.turn === 1) ? g.turn : ((g.seat === 0 || g.seat === 1) ? g.seat : 0);
+  const rolled = typeof g.rolled === 'boolean'
+    ? g.rolled
+    : (Array.isArray(g.dice) && g.dice.length > 0 && !g.opening);
+  const diceArr = Array.isArray(g.dice) ? g.dice.map(d => String(d)) : [];
+
+  const selFromIdx = selMove && !bgIsBarFromLocal(selMove.from) ? bgPointOrNull(selMove.from) : null;
+  const selToIdx = selMove && !bgIsOffToLocal(selMove.to) ? bgPointOrNull(selMove.to) : null;
+
+  const hasRight = cols >= 110;
+  const rightW = hasRight ? Math.min(38, Math.max(28, Math.floor(cols * 0.3))) : 0;
+  const boardAreaW = hasRight ? (cols - rightW - 1) : cols;
+
+  const chipLabelForSeat = s => {
+    const raw = vals.available ? (vals.seatInfo[s].label || bgCosChipLabel(s)) : bgCosChipLabel(s);
+    return truncateVisible(bgAsciiClean(raw, ascii), 6);
+  };
+  const pointValLabel = (i, seat, stackIdx) => {
+    const raw = vals.available
+      ? (vals.pointStackLabel(i, stackIdx) || vals.seatInfo[seat].label || bgCosChipLabel(seat))
+      : bgCosChipLabel(seat);
+    return asciiClean(raw || bgCosChipLabel(seat), ascii);
+  };
+  const barValLabel = (seat, stackIdx) => {
+    const raw = vals.available
+      ? (vals.barStackLabel(seat, stackIdx) || vals.seatInfo[seat].label || bgCosChipLabel(seat))
+      : bgCosChipLabel(seat);
+    return asciiClean(raw || bgCosChipLabel(seat), ascii);
+  };
+
+  const headerLine = (seat) => {
+    const name = bgAsciiClean(playerName(players[seat], `Player ${seat}`), ascii) || `Player ${seat}`;
+    const chipStr = `${chipLabelForSeat(seat)} chips`;
+    const pips = bgPipsForSeat(g, seat);
+    const s = ` ${bgSeatTag(seat)}  ${bgFitPad(name, 8)}${bgFitPad(chipStr, 11)}Pips ${bgFitPad(String(pips), 5)}Bar ${barVal(g, seat)}   Off ${bgFitPad(String(offVal(g, seat)), 4)}${seat === 0 ? '24 -> 1' : '1 -> 24'}${rolled && turnSeat === seat ? '   < TURN' : ''}`;
+    return bgProtoColor(s, seat === 0 ? 1 : 0, -1, p);
+  };
+
+  const checkerText = seat => ascii
+    ? `(${bgSeatTag(seat)})`
+    : (seat === 0 ? '● X' : '○ O');
+
+  const boardRow = (top, h) => {
+    const leftIds = top ? [12, 13, 14, 15, 16, 17] : [11, 10, 9, 8, 7, 6];
+    const rightIds = top ? [18, 19, 20, 21, 22, 23] : [5, 4, 3, 2, 1, 0];
+    const barSeat = top ? 0 : 1;
+    let str = '  ';
+
+    const emitBar = () => {
+      const bc = barVal(g, barSeat);
+      if (h === 0) {
+        const barSel = Boolean(selMove && bgIsBarFromLocal(selMove.from) &&
+          (turnSeat === barSeat || barVal(g, barSeat) > 0));
+        const fg = (barSel || bc > 0) ? 4 : 6;
+        const bg = barSel ? 2 : (bc > 0 ? 3 : 4);
+        str += bgProtoColor(barSel ? '>BAR ' : ' BAR ', fg, bg, p);
+        return;
+      }
+      const draw = bc > 0 && (viewMode === 'counts' ? h === 1 : h <= bc);
+      if (draw) {
+        const tag = bgSeatTag(barSeat);
+        let txt;
+        if (viewMode === 'counts' || (h === 5 && bc > 5)) txt = `${tag}x${bc}`;
+        else if (viewMode === 'values') txt = tag + barValLabel(barSeat, h - 1);
+        else txt = checkerText(barSeat);
+        str += bgProtoColor(bgMid5(txt), 4, barSeat === 0 ? 1 : 0, p);
+      } else {
+        str += bgProtoColor('  |  ', 6, 4, p);
+      }
+    };
+
+    const emitPoint = (i) => {
+      const label = i + 1;
+      const v = Number(board[i]) || 0;
+      const n = Math.abs(v);
+      const seat = v > 0 ? 0 : (v < 0 ? 1 : -1);
+      const isSrc = selFromIdx !== null && i === selFromIdx;
+      const isTgt = !isSrc && selToIdx !== null && i === selToIdx;
+      if (h === 0) {
+        const mk = isSrc ? '>' : (isTgt ? '*' : '');
+        str += bgProtoColor(bgMid5(mk + String(label)), mk ? 4 : 6, mk ? 2 : (label % 2 ? 4 : 5), p);
+        return;
+      }
+      const draw = n > 0 && (viewMode === 'counts' ? h === 1 : h <= n);
+      if (draw && seat !== -1) {
+        const tag = bgSeatTag(seat);
+        let txt;
+        if (viewMode === 'counts' || (h === 5 && n > 5)) txt = `${tag}x${n}`;
+        else if (viewMode === 'values') txt = tag + pointValLabel(i, seat, h - 1);
+        else txt = checkerText(seat);
+        str += bgProtoColor(bgMid5(txt), 4, seat === 0 ? 1 : 0, p);
+      } else {
+        const empty = h === 1 ? (ascii ? '.' : '·') : ' ';
+        str += bgProtoColor(bgMid5(empty), 6, label % 2 ? 4 : 5, p);
+      }
+    };
+
+    leftIds.forEach(emitPoint);
+    emitBar();
+    rightIds.forEach(emitPoint);
+    return truncateVisible(str, boardAreaW);
+  };
+
+  const dicePart = rolled
+    ? (diceArr.length ? diceArr.join(' ') : 'used')
+    : (diceArr.length ? diceArr.join(' ') : '-');
+  const centerBase = `Turn ${bgTurnCounter(g)}  Dice ${dicePart}  > source  * target`;
+  const cosNote = vals.fallback ? ' (cosmetic fallback)' : '';
+  const cubeShort = cubeLineText(g, Math.max(12, Math.min(44, boardAreaW)), ascii, state);
+  const centerLine = bgProtoColor(
+    truncateVisible(bgAsciiClean(`${centerBase}${cosNote} ${cubeShort}`, ascii), boardAreaW),
+    6, -1, p
+  );
+
+  let statusMsg;
+  const isFinished = g.status === 'finished' || Boolean(g.win) || g.winner === 0 || g.winner === 1;
+  if (isFinished) {
+    const w = (g.winner === 0 || g.winner === 1) ? g.winner : turnSeat;
+    const wName = bgAsciiClean(playerName(players[w], `Player ${w + 1}`), ascii);
+    statusMsg = `${wName} wins!`;
+  } else if (legal.length && selMove) {
+    const fromTxt = bgIsBarFromLocal(selMove.from) ? 'BAR' : String(Number(selMove.from) + 1);
+    const toTxt = bgIsOffToLocal(selMove.to) ? 'OFF' : String(Number(selMove.to) + 1);
+    const dieTxt = selMove.die !== undefined && selMove.die !== null ? String(selMove.die) : '?';
+    statusMsg = `Move ${sel + 1}/${legal.length}   ${fromTxt}/${toTxt} (${dieTxt})     Left/Right  Select    Enter  Play`;
+  } else if (rolled) {
+    statusMsg = (diceArr.length ? (barVal(g, turnSeat) > 0 ? 'Bar entry blocked.  ' : 'Blocked.  ') : '') + 'Enter  End turn';
+  } else {
+    const curName = bgAsciiClean(playerName(players[turnSeat], `Player ${turnSeat + 1}`), ascii);
+    statusMsg = `Enter  Roll for ${curName}`;
+  }
+  const statusLine = bgProtoColor(' ' + bgAsciiClean(statusMsg, ascii), 2, -1, p);
+
+  const chatStripLines = (chatH) => {
+    const chatObj = state.chat && typeof state.chat === 'object' && !Array.isArray(state.chat) ? state.chat : null;
+    const msgs = Array.isArray(state.chat) ? state.chat : (chatObj && Array.isArray(chatObj.messages) ? chatObj.messages : []);
+    const supports = state.supportsChat !== false;
+    const out = [];
+    if (chatH <= 0) return out;
+    const inputRow = () => {
+      if (state.inputMode === 'move') {
+        const t = `Move: ${bgAsciiClean(state.moveInput || '', ascii)}_ (Enter submit, Esc cancel)`;
+        return truncateVisible(bgAsciiClean(t, ascii), boardAreaW);
+      }
+      if (state.inputMode === 'chat') {
+        const raw = String(state.chatInput || '');
+        const t = bgAsciiClean(`Chat: ${raw}_ (${raw.length}/120)`, ascii);
+        const fit = truncateVisible(t, boardAreaW);
+        return (!p.noColor && raw.length > 120 && p.bad) ? p.bad(fit) : fit;
+      }
+      const promptTxt = supports ? 'Chat: [Tab] input (120 max)' : 'Chat: (not supported by handle)';
+      return truncateVisible(promptTxt, boardAreaW);
+    };
+    const msgSlots = chatH - 1;
+    const msgRows = [];
+    if (!supports) {
+      msgRows.push('(chat not supported)');
+    } else if (msgs.length) {
+      for (const m of msgs.slice(-msgSlots)) msgRows.push(' ' + chatLineSafe(m, Math.max(8, boardAreaW - 2), ascii));
+    } else {
+      msgRows.push(' Chat (no messages yet)');
+    }
+    while (msgRows.length < msgSlots) msgRows.unshift('');
+    while (msgRows.length > msgSlots) msgRows.shift();
+    for (const r of msgRows) out.push(truncateVisible(bgAsciiClean(r, ascii), boardAreaW));
+    out.push(inputRow());
+    return out;
+  };
+
+  const modeNames = { checkers: 'CHECKERS', values: 'CHIP VALUES', counts: 'COUNTS' };
+  const titleLeft = p.title(`369 TABLES / BACKGAMMON / ${modeNames[viewMode] || 'CHECKERS'}`);
+  const titleRight = p.accent(`[${p.theme}]`);
+  const lines = [];
+  lines.push(truncateVisible(leftRight(titleLeft, titleRight, boardAreaW), boardAreaW));
+  lines.push(headerLine(0));
+  lines.push(headerLine(1));
+  lines.push(boardRow(true, 0));
+  for (let h = 1; h <= 5; h++) lines.push(boardRow(true, h));
+  lines.push(centerLine);
+  for (let h = 5; h >= 1; h--) lines.push(boardRow(false, h));
+  lines.push(boardRow(false, 0));
+  lines.push(truncateVisible(statusLine, cols));
+
+  if (hasRight) {
+    const cView = cubeViewInfo(g, Date.now(), cubeAnchorForState(g, state));
+    const rightRows = [];
+    rightRows.push(`Legal (${legal.length})  [sel ${legal.length ? sel + 1 : 0}]`);
+    const rLegalRows = cView.enabled && cView.pendingOffer ? 4 : 13;
+    const winSize = Math.min(rLegalRows, legal.length);
+    const { slice, start } = windowSlice(legal, sel, winSize);
+    slice.forEach((m, i) => {
+      const idx = start + i;
+      const t = `${idx === sel ? '>' : ' '} ${formatBgMoveLine(m, idx + 1)}`;
+      rightRows.push(truncateVisible(t, rightW));
+    });
+    if (!legal.length) rightRows.push(' (none)');
+    if (cView.enabled && cView.pendingOffer) {
+      rightRows.push('-- cube offer --');
+      for (const l of cubeOfferPanelLines(g, state, ascii).slice(0, 10)) rightRows.push(l);
+    }
+    while (rightRows.length < 15) rightRows.push('');
+    for (let i = 1; i <= 15; i++) {
+      const leftPart = bgFitPad(lines[i], boardAreaW);
+      const rightPart = bgFitPad(bgAsciiClean(rightRows[i - 1] || '', ascii), rightW);
+      lines[i] = leftPart + ' ' + rightPart;
+    }
+  }
+
+  const twoBottom = rows >= 23;
+  const chatH = twoBottom ? (rows - 19) : (rows - 18);
+  for (const cl of chatStripLines(chatH)) lines.push(truncateVisible(cl, cols));
+
+  const keysText = cols >= 78
+    ? 'v:views r:roll m:move d/a/x:cube u:refetch Tab:chat Esc:lobby q:quit'
+    : 'v:view r:roll d/a/x:cube u:ref Tab:chat Esc:lobby q:quit';
+  lines.push(truncateVisible(keysText, cols));
+
+  if (twoBottom) {
+    const busyTag = state.busy ? '[busy] ' : '';
+    const stFull = bgAsciiClean(`Status: ${busyTag}${state.statusLine || 'Ready.'}`, ascii);
+    const cubeFull = cubeLineText(g, Math.max(24, Math.min(44, cols)), ascii, state);
+    const stPart = truncateVisible(stFull, 38);
+    const cbPart = truncateVisible(cubeFull, Math.max(0, Math.min(42, cols - visibleWidth(stPart) - 1)));
+    lines.push(truncateVisible(leftRight(stPart, cbPart, cols), cols));
+  }
+
+  const fitted = lines.slice(0, rows).map(l => padVisible(l, cols));
+
+  if (state.cubePreviewOpen) {
+    const pLines = cubePreviewPanelLines(g, state, ascii).map(s => bgAsciiClean(s, ascii));
+    const boxW = Math.max(20, Math.min(cols, 76));
+    const box = borderBox(pLines, boxW, pLines.length + 2, { title: 'Cube preview (no POST until y/Enter)', ascii, p });
+    const maxStart = Math.max(1, Math.min(3, fitted.length - box.length - 1));
+    const startIdx = Math.max(1, Math.min(3, maxStart));
+    const padL = Math.max(0, Math.floor((cols - boxW) / 2));
+    for (let k = 0; k < box.length; k++) {
+      const idx = startIdx + k;
+      if (idx >= 0 && idx < fitted.length) {
+        fitted[idx] = ' '.repeat(padL) + box[k] + ' '.repeat(Math.max(0, cols - padL - boxW));
+      }
+    }
+  }
+
+  return composeScreenGrid(fitted, cols, rows, ascii);
+}
+
 function renderBackgammon(state = {}, opts = {}) {
   const o = resolveRenderOpts(opts);
-  const { cols, rows, ascii, p } = o;
+  const { cols, rows } = o;
   const g = state.game || null;
 
-  if (cols < 78 || rows < 22 || !g) {
+  if (cols < 62 || rows < 20 || !g) {
 
     return renderCompactBackgammon(state, o);
   }
 
-  const lines = [];
-  lines.push(leftRight(p.title(ascii ? '369 TABLES > Backgammon' : '369 TABLES ▸ Backgammon'), p.accent(`[${p.theme}]`), cols));
-  const idShort = cleanText(g.id || state.gameId || '?');
-  const sync = cleanText(state.syncText || (state.isRest ? 'REST' : ''));
-  lines.push(truncateVisible(`Game ${idShort} | ${g.status || '?'} | Seat ${g.seat !== undefined && g.seat !== null ? g.seat : '?'} | Turn: ${bgTurnLabel(g)} | v${g.version ?? '?'}${sync ? ' | ' + sync : ''}`, cols));
-  lines.push(hr(cols, ascii, p));
-
-  const footerLines = 3;
-  const mainH = Math.max(8, rows - 3 - footerLines);
-  const boardW = Math.min(cols - 24, Math.max(48, Math.floor((cols - 1) * 0.6)));
-  const rightW = cols - boardW - 1;
-
-  const viewMode = bgViewMode(state);
-  const bLines = boardInnerLines(g, boardW - 2, ascii, p, state);
-  let boxTitle = 'Board (points 1-24)';
-  if (viewMode === 'values') {
-    const vinfo = deriveBgValues(g, state, ascii);
-    boxTitle = vinfo.fallback ? 'Board VALUES (cosmetic fallback)' : 'Board VALUES';
-  } else if (viewMode === 'counts') {
-    boxTitle = 'Board COUNTS';
-  }
-  const boardBox = borderBox(bLines, boardW, mainH, { title: boxTitle, ascii, p });
-
-  const legal = Array.isArray(g.legal) ? g.legal : [];
-  const sel = Math.max(0, Math.min(Math.max(0, legal.length - 1), Number(state.selectedMove) || 0));
-  const legalH = Math.max(6, Math.floor(mainH * 0.56));
-  const chatH = Math.max(4, mainH - legalH);
-
-  const cView = cubeViewInfo(g, Date.now(), cubeAnchorForState(g, state));
-  let rightAll;
-  if (state.cubePreviewOpen) {
-
-    const pRows = cubePreviewPanelLines(g, state, ascii).map(r => truncateVisible(r, rightW - 2));
-    rightAll = borderBox(pRows, rightW, mainH, { title: 'Cube preview (no POST until y/Enter)', ascii, p });
-  } else if (cView.enabled && cView.pendingOffer) {
-
-    const oRows = cubeOfferPanelLines(g, state, ascii).map(r => truncateVisible(r, rightW - 2));
-    const offerH = Math.min(mainH - 3, Math.max(oRows.length + 2, 8));
-    const oBoxH = Math.max(4, offerH);
-    const remChatH = Math.max(0, mainH - oBoxH);
-    const offerBox = borderBox(oRows, rightW, oBoxH, {
-      title: cView.spectator ? 'Cube public (spectator)' : (cView.decision && cView.decision.revised ? 'Cube revised quote' : 'Cube offer'),
-      ascii,
-      p,
-    });
-    const cRows2 = buildChatBoxLines(state, rightW - 2, Math.max(0, remChatH - 2), ascii, p);
-    const chatBox2 = remChatH >= 4 ? borderBox(cRows2, rightW, remChatH, { title: `Chat (${(state.chat && state.chat.messages ? state.chat.messages.length : 0)})`, ascii, p }) : [];
-    rightAll = offerBox.concat(chatBox2).slice(0, mainH);
-  } else {
-    const rawLegalWin = Math.max(0, legalH - 2);
-    const legalWinSize = legal.length > rawLegalWin ? Math.max(1, rawLegalWin - 1) : rawLegalWin;
-    const { slice, start } = windowSlice(legal, sel, legalWinSize);
-    const lRows = slice.map((m, i) => {
-      const idx = start + i;
-      const isCur = idx === sel;
-      const txt = `${isCur ? '>' : ' '} ${formatBgMoveLine(m, idx + 1)}`;
-      const t = truncateVisible(txt, rightW - 2);
-      return isCur && !p.noColor ? p.sel(t) : t;
-    });
-    if (!legal.length) lRows.push(p.muted ? p.muted('  (none - roll or wait)') : '  (none - roll or wait)');
-    else if (legal.length > rawLegalWin) lRows.push(truncateVisible(`  (${Math.min(sel + 1, legal.length)}/${legal.length})`, rightW - 2));
-
-    const legalBox = borderBox(lRows, rightW, legalH, { title: `Legal moves (${legal.length})`, ascii, p });
-    const cRows = buildChatBoxLines(state, rightW - 2, chatH - 2, ascii, p);
-    const chatBox = borderBox(cRows, rightW, chatH, { title: `Table chat (${(state.chat && state.chat.messages ? state.chat.messages.length : 0)})`, ascii, p });
-    rightAll = legalBox.concat(chatBox).slice(0, mainH);
-  }
-  while (rightAll.length < mainH) rightAll.push(' '.repeat(rightW));
-
-  for (let i = 0; i < mainH; i++) {
-    lines.push(padVisible(boardBox[i] || '', boardW) + ' ' + padVisible(rightAll[i] || '', rightW));
-  }
-
-  const busyTag = state.busy ? '[busy] ' : '';
-  lines.push(truncateVisible(`Status: ${busyTag}${cleanText(state.statusLine || 'Ready.')}`, cols));
-  if (state.cubePreviewOpen) {
-    lines.push(truncateVisible('Cube preview: y or Enter confirms & sends quote key | n or Esc cancels (sends nothing)', cols));
-    lines.push(truncateVisible(`v:view(${viewMode.toUpperCase()}) (preview open — other board keys paused) Esc:cancel preview`, cols));
-  } else if (state.inputMode === 'move') {
-    lines.push(truncateVisible(`Move input: ${cleanText(state.moveInput || '')}_  (Enter: submit | Esc: cancel | e.g. 3 or 8/3 or bar/4 or 5/off)`, cols));
-    lines.push(truncateVisible(`v:view(${viewMode.toUpperCase()}) r:roll Enter:move m:type d/a/x:cube u:ref Esc:lobby q:quit`, cols));
-  } else if (state.inputMode === 'chat') {
-    const len = String(state.chatInput || '').length;
-    const s = `Chat input: ${cleanText(state.chatInput || '')}_  (${len}/120 | Enter: send | Esc: unfocus)`;
-    lines.push(truncateVisible(len > 120 && p.bad ? p.bad(s) : s, cols));
-    lines.push(truncateVisible(`v:view(${viewMode.toUpperCase()}) r:roll Enter:move m:type d/a/x:cube u:ref Esc:lobby q:quit`, cols));
-  } else {
-    const cubeKeyHint = cView.enabled
-      ? (cView.myDecision
-        ? (cView.decision && cView.decision.revised ? 'd:preview a:approve x:withdraw' : 'd:preview a:accept x:decline')
-        : (cView.spectator ? 'spectator view' : 'd:double-preview (a/x off)'))
-      : 'd/a/x:cube';
-    lines.push(truncateVisible(`Mode: ${viewMode.toUpperCase()} | v:view 1-9/m:move ${cubeKeyHint} Tab:chat`, cols));
-    lines.push(truncateVisible(`v:view(${viewMode.toUpperCase()}) r:roll Enter:move m:type ${cubeKeyHint} u:ref Esc:lobby q:quit`, cols));
-  }
-
-  return composeScreenGrid(lines, cols, rows, (typeof ascii !== "undefined" ? ascii : o.ascii));
+  return renderFullPrototypeBackgammon(state, o, g);
 }
 
 function createBackgammonScreen(ctx, options = {}) {

@@ -49,6 +49,8 @@ actions cleanly instead of sending them.
 - `d` or `m` — direct messages
 - `b` — Backgammon practice (cube off); `B` — bank
 - `f`/`F` — fixed-cube Backgammon create / buy-in tables
+- In Backgammon: full-width board with player headers and chat
+  strip; `v` cycles board views CHECKERS -> VALUES -> COUNTS
 - On cube tables: `d` opens the double preview, `y`/Enter sends
   the exact quote, `n`/Esc cancels; `a`/`x` accept/decline when
   a cube decision is yours to answer
