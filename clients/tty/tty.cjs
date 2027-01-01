@@ -15,6 +15,8 @@ const { cubeState, cubeViewInfo, cubePreviewInfo, defaultPracticePlayableCubeRul
 const { cleanupTrackedGame, cleanupAllStagingBotGames } = require('./tui/cleanup.cjs');
 const { createLoginScreen, renderLogin } = require('./tui/screens/login.cjs');
 const { createLobbyScreen, buildLobbyPanes } = require('./tui/screens/lobby.cjs');
+const { createBankScreen } = require('./tui/screens/bank.cjs');
+const { BankClient, formatBankTxLine, formatChips } = require('./bank-core.cjs');
 const { screenHeader } = require('./tui/screens/common.cjs');
 
 const DEFAULT_SERVER = 'https://369tables.app';
@@ -153,6 +155,10 @@ function formatHelp(server, serverSource, extra = {}) {
     '  backgammon create [cube [bot]|cube-off|off|bot] | open <id> | bg [show] | roll | move <index|from/to>',
     '  cube preview | offer [confirm|<quoteKey>] | accept | decline | approve | withdraw (bg cube ... too)',
     '  chess create [w|b] | chess open <id> | chess [show] | chess move <e2e4|first> | move <e2e4>',
+    '  stratego (strat) create [h2h] | open <id> | show [id] | setup [id] | ready [id] | move <e2e4|from to|first> [id] | draw [id] | decline [id] (staging only)',
+    '  solitaire (sol) create <draw1|draw3|1|3> [capacity 2] | open [id] | show [id] | draw [id] | move <waste-f1|t3-t5|first> [id] | finish [id] (staging only)',
+    '  chess-multi (multi) create [3|4] [botsN] | open [id] | show | move <e2e4> | resign [id] (staging only)',
+    '  blackjack (bj) create [name] | open [id] | tables | join <seat> | buyin <n> | bet <n> | deal | hit | stand | double | split | chat <text> | leave | close (staging only)',
     '  chat [text]   dm [<networkId> | send <networkId> <text>]   cleanup [backgammon|chess] [gameId]',
     '  theme [name]  login <username> <password>   logout (revoke)   quit (keep session)',
     '',
@@ -176,9 +182,47 @@ function renderHelpFrame({ topic = 'general', cols = 80, rows = 24, ascii = fals
     '  F1 or ?: Open this help. Esc closes help.',
     '',
     'Lobby:',
-    '  Arrows / j,k: move cursor   Left/Right/Tab: switch pane   Enter: open selected item',
-    '  r: refresh   b: new free Backgammon vs bot (cube off)   B: new cube practice (opening first)',
-    '  c: new free Chess vs bot   p: Players view   d / m: DM list view   q: quit keeping session',
+    '  Arrows / k (or Down) : move cursor (j = Rolling Jokers)   Left/Right/Tab: pane   Enter: open',
+    '  Enter on buy-in BG table: confirm dialog (amount, balance before/after) -> y joins / n cancels',
+    '  r: refresh   b: practice cube BG   B: Bank view (staging)   f: fixed buyIn 1 cube BG   F: fixed buy-in typed',
+    '  c: new free Chess vs bot   g: Aggravation   j: Rolling Jokers   D: Dominoes   s: Stratego (staging)   o: Solitaire (staging)   M: Chess-Multi   x: Blackjack (staging)   p: Players   d/m: DMs   q: quit',
+    '',
+    'Stratego screen (staging only, lobby s or line stratego):',
+    '  Setup: own preset deployment rows (DEFAULT_ARMY, manual placement not implemented); u = autoSetupAndReady preset',
+    '  Active: Arrows cursor Enter select/move ( ) quiet * * attack; m or : type e2e4 or from/to indices (e.g. 60 70)',
+    '  d: draw offer / accept (core draw)   x: decline draw (core declineDraw)   R: resign (y confirm / n or Esc cancel)',
+    '  Tab / / / c: chat (120 max, Enter sends, Esc cancels)   r: refresh   v: flip   J: join free waiting   Esc: lobby',
+    '',
+    'Dominoes screen (lobby D or line dominoes):',
+    '  Left/Right (h/l): hand tile cursor   Up/Down (k/j or [ ]) or e: target end for selected tile   Tab: next/end',
+    '  Enter: play selected legal (index, end)   d: draw from boneyard (0 legal, pool>0)   p: pass (0 legal, pool=0)',
+    '  J: join free waiting practice   r: refresh   c: chat (120 max, Enter sends, Esc cancels)   Esc: lobby',
+    '',
+    'Solitaire screen (staging, lobby o or line solitaire):',
+    '  Arrows/hjkl move cursor (zone pile + card index), Tab/w row jump, 1-7 jump column, w waste; d draw/recycle',
+    '  Enter on face-up card/waste selects source stack; Enter on marked target moves (* tableau, + foundation, > cursor, = selected)',
+    '  Backspace/x cancels selection   m or : typed move (waste-f1, t3-t5, t3.2-t5, f1-t3, first)   f finish (y/n confirm)',
+    '  c chat (table chat registered for solitaire; 120 max)   r refresh   Esc: lobby',
+    '',
+    'Blackjack screen (staging only, lobby x or line blackjack/bj):',
+    '  b bet (even 2+, default 2)   d deal   h hit   s stand   l double (label double)   p split   y buyin (default 100)   t chat (<=400 op chat)',
+    '  x leave with y/n confirm (only y POSTs leave)   j join open seat   C close table (y/n)   Tab focus own hand   r refresh   q quit',
+    '  Esc: cancels input/confirm first, else detaches to lobby WITHOUT leaving seat (leave is never automatic).',
+    '  Lobby x: create + auto join seat 0 + auto buy-in 100 chips to rack (visible amounts), bet prompt prefilled 2; then b Enter, d deal.',
+    '',
+    'Chess-Multi screen (staging only, lobby M or line multi):',
+    '  Absolute 14x14 board (files a-n, ranks 1-14); map=false cells blank, playable empty dot, 3-char cells (2-char compact)',
+    '  Color = tag 0..3 + ANSI per color + case/parity (even UPPER/outline, odd lower/solid); legend maps tag -> player name',
+    '  Arrows cursor, Enter select/move ( [] cursor, rev or {} sel, ( ) quiet target, * capture * from core legalNow )',
+    '  Type a-n starts coordinate move (files a-n; m is file m, use : for blank prompt): e2e4 / e2e4q + Enter',
+    '  Promotion prompt on core isPawnPromotion: q/r/b/n + Enter or bare Enter = default q (core computes confirmPromotion)',
+    '  Tab or / chat (120 max via handle chat)   r refresh   R resign (y/n)   X cancel waiting (y/n)   q quit   Esc: lobby',
+    '',
+    'Bank screen (staging, B from lobby):',
+    '  1: balance/lifetime fields + bank.transactions   2/t: Transfer   3/s: Shop   j/k: move   r: refresh',
+    '  Transfer: select recipient -> type amount -> Enter previews eligibility -> y sends single POST / n cancels',
+    '  Shop: select item -> Enter -> confirm price & balance after -> y buys (already-owned never re-POSTs)',
+    '  Esc or B: back to lobby   q: quit keeping session',
     '',
     'Backgammon screen:',
     '  r: roll dice   Up/Down (j/k): highlight legal move   Enter: play highlighted legal move',
@@ -255,7 +299,7 @@ function createAppController(opts = {}) {
     return { cols, rows };
   }
 
-  const screens = { login: null, lobby: null, dm: null, players: null };
+  const screens = { login: null, lobby: null, bank: null, dm: null, players: null };
   let gameScreen = null;
   let current = null;
   let renderScheduled = false;
@@ -370,11 +414,311 @@ function createAppController(opts = {}) {
   function resolveGameScreenModule(kind) {
     if (kind === 'backgammon') return require('./tui/screens/backgammon.cjs');
     if (kind === 'chess') return require('./tui/screens/chess.cjs');
+    if (kind === 'aggravation') return require('./tui/screens/aggravation.cjs');
+    if (kind === 'rolling-jokers') return require('./tui/screens/rolling-jokers.cjs');
+    if (kind === 'dominoes') return require('./tui/screens/dominoes.cjs');
+    if (kind === 'stratego') return require('./tui/screens/stratego.cjs');
+    if (kind === 'solitaire') return require('./tui/screens/solitaire.cjs');
+    if (kind === 'chess-multi') return require('./tui/screens/chess-multi.cjs');
+    if (kind === 'blackjack') return require('./tui/screens/blackjack.cjs');
     throw new Error(`Unsupported TTY game kind: ${kind}`);
+  }
+
+  let sharedAgClient = null;
+  function getAggravationClient() {
+    if (sharedAgClient) return sharedAgClient;
+    const { AggravationClient } = require('./aggravation-core.cjs');
+    sharedAgClient = new AggravationClient({
+      core: backend.core || null,
+      transport: backend.transport,
+      session: backend.session,
+      flags: backend.flags || null,
+    });
+    return sharedAgClient;
+  }
+
+  async function openAggravationScreenFor(client, gameId, options = {}) {
+    if (state.closed) return { ok: false, error: 'app_closed' };
+    state.helpTopic = null;
+    const prev = current;
+    await safeLeaveScreen(prev, { closeController: Boolean(prev && prev.id === 'aggravation' && prev !== screens.aggravation) });
+    const { createAggravationScreen } = require('./tui/screens/aggravation.cjs');
+    const scr = createAggravationScreen(ctx, { client, gameId: gameId || null });
+    screens.aggravation = scr;
+    setCurrent(scr, 'aggravation');
+    if (gameId) await scr.open(gameId, options);
+    requestRender();
+    return { ok: true, screen: scr, client };
+  }
+
+  let sharedRjClient = null;
+  function getRollingJokersClient() {
+    if (sharedRjClient) return sharedRjClient;
+    const { RollingJokersClient } = require('./rolling-jokers-core.cjs');
+    sharedRjClient = new RollingJokersClient({
+      core: backend.core || null,
+      transport: backend.transport,
+      session: backend.session,
+      flags: backend.flags || null,
+    });
+    return sharedRjClient;
+  }
+
+  async function openRollingJokersScreenFor(client, gameId, options = {}) {
+    if (state.closed) return { ok: false, error: 'app_closed' };
+    state.helpTopic = null;
+    const prev = current;
+    await safeLeaveScreen(prev, { closeController: Boolean(prev && prev.id === 'rolling-jokers' && prev !== screens.rollingJokers) });
+    const { createRollingJokersScreen } = require('./tui/screens/rolling-jokers.cjs');
+    const scr = createRollingJokersScreen(ctx, { client, gameId: gameId || null });
+    screens.rollingJokers = scr;
+    setCurrent(scr, 'rolling-jokers');
+    if (gameId) await scr.open(gameId, options);
+    requestRender();
+    return { ok: true, screen: scr, client };
+  }
+
+  let sharedDomClient = null;
+  function getDominoesClient() {
+    if (sharedDomClient) return sharedDomClient;
+    const { DominoesClient } = require('./dominoes-core.cjs');
+
+    sharedDomClient = new DominoesClient({
+      core: backend.core || null,
+      transport: backend.transport,
+      session: backend.session,
+    });
+    return sharedDomClient;
+  }
+
+  async function openDominoesScreenFor(client, gameId, options = {}) {
+    if (state.closed) return { ok: false, error: 'app_closed' };
+    state.helpTopic = null;
+    const prev = current;
+    const prevWasGame = Boolean(prev && ((gameScreen && prev === gameScreen) || prev.id === 'dominoes'));
+    if (prevWasGame) gameScreen = null;
+    await safeLeaveScreen(prev, { closeController: prevWasGame });
+    const { createDominoesScreen } = require('./tui/screens/dominoes.cjs');
+    const scr = createDominoesScreen(ctx, { client, gameId: gameId || null, joinable: Boolean(options && options.joinable) });
+    screens.dominoes = scr;
+    gameScreen = scr;
+    setCurrent(scr, 'dominoes');
+    if (gameId) await scr.open(gameId, options || {});
+    requestRender();
+    return { ok: true, screen: scr, client };
+  }
+
+  let sharedStratClient = null;
+  function getStrategoClient() {
+    if (!backend.isStaging) return null;
+    if (sharedStratClient) return sharedStratClient;
+    const { StrategoClient } = require('./stratego-core.cjs');
+
+    sharedStratClient = new StrategoClient({
+      core: backend.core || null,
+      transport: backend.transport,
+      session: backend.session,
+    });
+    return sharedStratClient;
+  }
+
+  async function openStrategoScreenFor(client, gameId, options = {}) {
+    if (state.closed) return { ok: false, error: 'app_closed' };
+    if (!backend.isStaging) {
+      const msg = 'Stratego TTY screen is staging-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
+      const lobby = screens.lobby;
+      if (lobby) { lobby.state.statusLine = msg; requestRender(); }
+      return { ok: false, error: 'stratego_staging_only', message: msg, postsSent: 0 };
+    }
+    if (!client) client = getStrategoClient();
+    if (!client) return { ok: false, error: 'stratego_client_unavailable', postsSent: 0 };
+    state.helpTopic = null;
+    const prev = current;
+    const prevWasGame = Boolean(prev && ((gameScreen && prev === gameScreen) || prev.id === 'stratego'));
+    if (prevWasGame) gameScreen = null;
+    await safeLeaveScreen(prev, { closeController: prevWasGame || (prev && prev.id === 'stratego') });
+    const { createStrategoScreen } = require('./tui/screens/stratego.cjs');
+    const scr = createStrategoScreen(ctx, {
+      client,
+      gameId: gameId || null,
+      joinable: Boolean(options && options.joinable),
+      presetArmy: options && options.presetArmy,
+      ownsClient: Boolean(options && options.ownsClient),
+    });
+    screens.stratego = scr;
+    gameScreen = scr;
+    setCurrent(scr, 'stratego');
+    if (gameId) await scr.open(gameId, options || {});
+    scr.onEnter({ gameId: gameId || null, skipOpen: true });
+    requestRender();
+    return { ok: true, screen: scr, client };
+  }
+
+  let sharedSolClient = null;
+  function getSolitaireClient() {
+    if (!backend.isStaging) return null;
+    if (sharedSolClient) return sharedSolClient;
+    const { SolitaireClient } = require('./solitaire-core.cjs');
+
+    sharedSolClient = new SolitaireClient({
+      transport: backend.transport,
+      session: backend.session,
+      reconnect: false,
+    });
+    return sharedSolClient;
+  }
+
+  async function openSolitaireScreenFor(client, gameId, options = {}) {
+    if (state.closed) return { ok: false, error: 'app_closed' };
+    if (!backend.isStaging) {
+      const msg = 'Solitaire TTY screen is staging-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
+      const lobby = screens.lobby;
+      if (lobby) { lobby.state.statusLine = msg; requestRender(); }
+      return { ok: false, error: 'solitaire_staging_only', message: msg, postsSent: 0 };
+    }
+    if (!client) client = getSolitaireClient();
+    if (!client) return { ok: false, error: 'solitaire_client_unavailable', postsSent: 0 };
+    state.helpTopic = null;
+    const prev = current;
+    const prevWasGame = Boolean(prev && ((gameScreen && prev === gameScreen) || prev.id === 'solitaire'));
+    if (prevWasGame) gameScreen = null;
+    await safeLeaveScreen(prev, { closeController: prevWasGame || (prev && prev.id === 'solitaire') });
+    const { createSolitaireScreen } = require('./tui/screens/solitaire.cjs');
+    const scr = createSolitaireScreen(ctx, {
+      client,
+      gameId: gameId || null,
+      joinable: Boolean(options && options.joinable),
+      ownsClient: Boolean(options && options.ownsClient),
+    });
+    screens.solitaire = scr;
+    gameScreen = scr;
+    setCurrent(scr, 'solitaire');
+    if (gameId) await scr.open(gameId, options || {});
+    if (typeof scr.onEnter === 'function') await scr.onEnter({ gameId: gameId || null });
+    requestRender();
+    return { ok: true, screen: scr, client };
+  }
+
+  let sharedBlackjackClient = null;
+  function getBlackjackClient() {
+    if (!backend.isStaging) return null;
+    if (sharedBlackjackClient) return sharedBlackjackClient;
+    const { BlackjackClient } = require('./blackjack-core.cjs');
+    sharedBlackjackClient = new BlackjackClient({ transport: backend.transport, session: backend.session, reconnect: false });
+    return sharedBlackjackClient;
+  }
+
+  async function openBlackjackScreenFor(client, gameId, options = {}) {
+    const opts = options || {};
+    if (state.closed) return { ok: false, error: 'app_closed', postsSent: 0 };
+    if (!backend.isStaging) {
+      const msg = 'Blackjack TTY screen is staging-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
+      const lobby = screens.lobby;
+      if (lobby) { lobby.state.statusLine = msg; requestRender(); }
+      return { ok: false, error: 'blackjack_staging_only', message: msg, postsSent: 0 };
+    }
+    if (!client) client = opts.client || getBlackjackClient();
+    if (!client) return { ok: false, error: 'blackjack_client_unavailable', postsSent: 0 };
+    state.helpTopic = null;
+    const prev = current;
+    const prevWasGame = Boolean(prev && ((gameScreen && prev === gameScreen) || prev.id === 'blackjack'));
+    if (prevWasGame) gameScreen = null;
+    await safeLeaveScreen(prev, { closeController: prevWasGame || Boolean(prev && prev.id === 'blackjack') });
+    const { createBlackjackScreen } = require('./tui/screens/blackjack.cjs');
+    const scr = createBlackjackScreen(ctx, {
+      client,
+      gameId: gameId || null,
+      joinable: Boolean(opts.joinable),
+      ownsClient: Boolean(opts.ownsClient),
+      bet: opts.bet,
+      buyin: opts.buyin,
+      statusLineAfterOpen: opts.statusLineAfterOpen,
+    });
+    screens.blackjack = scr;
+    gameScreen = scr;
+    setCurrent(scr, 'blackjack');
+    if (gameId) await scr.open(gameId, { joinable: Boolean(opts.joinable) });
+    if (typeof scr.onEnter === 'function') await scr.onEnter({ gameId: gameId || null, skipOpen: true });
+    if (opts.statusLineAfterOpen) scr.state.statusLine = opts.statusLineAfterOpen;
+    requestRender();
+    return { ok: Boolean(scr.state.game), screen: scr, client: scr.client };
+  }
+
+  let sharedChessMultiClient = null;
+  function getChessMultiClient() {
+    if (!backend.isStaging) return null;
+    if (sharedChessMultiClient) return sharedChessMultiClient;
+    const { ChessMultiClient } = require('./chess-multi-core.cjs');
+
+    sharedChessMultiClient = new ChessMultiClient({
+      transport: backend.transport,
+      session: backend.session,
+      reconnect: false,
+    });
+    return sharedChessMultiClient;
+  }
+
+  async function openChessMultiScreenFor(client, gameId, options = {}) {
+    const opts = options || {};
+    if (state.closed) return { ok: false, error: 'app_closed', postsSent: 0 };
+    if (!backend.isStaging) {
+      const msg = 'Chess-Multi TTY screen is staging-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
+      const lobby = screens.lobby;
+      if (lobby) { lobby.state.statusLine = msg; requestRender(); }
+      return { ok: false, error: 'chess_multi_staging_only', message: msg, postsSent: 0 };
+    }
+    if (!opts.handle) {
+      if (!client) client = opts.client || getChessMultiClient();
+      if (!client) return { ok: false, error: 'chess_multi_client_unavailable', postsSent: 0 };
+    }
+    state.helpTopic = null;
+    const prev = current;
+    const prevWasGame = Boolean(prev && ((gameScreen && prev === gameScreen) || prev.id === 'chess-multi'));
+    if (prevWasGame) gameScreen = null;
+    await safeLeaveScreen(prev, { closeController: prevWasGame || Boolean(prev && prev.id === 'chess-multi') });
+    const { createChessMultiScreen } = require('./tui/screens/chess-multi.cjs');
+    const scrOpts = {
+      gameId: gameId || null,
+      joinable: Boolean(opts.joinable),
+      chatPollMs: opts.chatPollMs,
+      cleanupOnExit: Boolean(opts.cleanupOnExit),
+    };
+    if (opts.handle) {
+      scrOpts.handle = opts.handle;
+      if (opts.ownsHandle !== undefined) scrOpts.ownsHandle = opts.ownsHandle;
+    } else {
+      scrOpts.client = client;
+      scrOpts.ownsClient = false;
+      scrOpts.ownsHandle = true;
+    }
+    const scr = createChessMultiScreen(ctx, scrOpts);
+    screens['chess-multi'] = scr;
+    gameScreen = scr;
+    setCurrent(scr, 'chess-multi');
+    if (gameId) await scr.open(gameId, { joinable: Boolean(opts.joinable) });
+    if (typeof scr.onEnter === 'function') scr.onEnter({ gameId: gameId || null, skipOpen: true });
+    requestRender();
+    return { ok: Boolean(scr.state.game), screen: scr, client: scr.client, handle: scr.handle };
   }
 
   async function openGame(kind, id, options = {}) {
     if (state.closed) return { ok: false, error: 'app_closed' };
+    if (kind === 'blackjack') {
+      return openBlackjackScreenFor((options && options.client) || null, id, options || {});
+    }
+    if (kind === 'chess-multi') {
+      return openChessMultiScreenFor((options && options.client) || null, id, options || {});
+    }
+    if (kind === 'solitaire') {
+      return openSolitaireScreenFor((options && options.client) || getSolitaireClient(), id, options || {});
+    }
+    if (kind === 'stratego') {
+      if (!backend.isStaging) return openStrategoScreenFor(null, id, options || {});
+      return openStrategoScreenFor((options && options.client) || getStrategoClient(), id, options || {});
+    }
+    if (kind === 'dominoes') return openDominoesScreenFor((options && options.client) || getDominoesClient(), id, options || {});
+    if (kind === 'rolling-jokers') return openRollingJokersScreenFor((options && options.client) || getRollingJokersClient(), id, options || {});
+    if (kind === 'aggravation') return openAggravationScreenFor((options && options.client) || getAggravationClient(), id, options || {});
     state.helpTopic = null;
     const mod = resolveGameScreenModule(kind);
     const createFn = kind === 'backgammon' ? mod.createBackgammonScreen : mod.createChessScreen;
@@ -408,15 +752,174 @@ function createAppController(opts = {}) {
 
   async function newGame(kind, options = {}) {
     const opts = (options && typeof options === 'object') ? options : {};
+    if (kind === 'blackjack') {
+      if (!backend.isStaging) {
+        const msg = 'Blackjack TTY is staging-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
+        const lobby = screens.lobby;
+        if (lobby) { lobby.state.statusLine = msg; requestRender(); }
+        return { ok: false, error: 'blackjack_staging_only', message: msg, postsSent: 0 };
+      }
+      const client = opts.client || getBlackjackClient();
+      try { if (!client.me || client.admin === null || client.admin === undefined) await client.list({ bind: false, ensurePush: false }); } catch (_) {}
+      const name = opts.name || ('BJ TTY ' + new Date().toISOString().slice(11, 19));
+      let r;
+      try { r = await client.create({ name, bind: opts.connectPush !== false }); }
+      catch (e) { r = { ok: false, error: String((e && e.message) || e) }; }
+      if (!r || !r.ok || !(r.gameId || (r.game && r.game.id))) {
+        const msg = (r && (r.error || r.message)) || 'blackjack_create_failed';
+        const lobby = screens.lobby;
+        if (lobby) { lobby.state.statusLine = 'Blackjack create failed: ' + msg; requestRender(); }
+        return { ok: false, error: (r && r.error) || msg, result: r, postsSent: (r && r.postsSent) || 0 };
+      }
+      const gid = r.gameId || r.game.id;
+      const seat = Number.isInteger(opts.seat) ? opts.seat : 0;
+      const buyinAmt = opts.buyin !== undefined ? opts.buyin : 100;
+      const jr = await client.join({ seat, gameId: gid });
+      const br = jr && jr.ok ? await client.buyin(buyinAmt, { gameId: gid }) : { ok: false, error: 'join_failed' };
+      const gAfter = (br && br.game) || client.store.game || {};
+      const myS = client.mySeat ? client.mySeat(gAfter) : null;
+      const rack = myS && myS.session ? myS.session.rack : '?';
+      state.createdGames.push({ kind: 'blackjack', id: gid });
+      const betDefault = opts.bet !== undefined ? opts.bet : 2;
+      const summary = 'Created "' + name + '" (' + gid + '): auto join s' + seat + ' ' + (jr && jr.ok ? 'ok' : 'FAILED(' + ((jr && jr.error) || '') + ')') + ' + auto buyin ' + buyinAmt + ' ' + (br && br.ok ? 'ok' : 'FAILED(' + ((br && br.error) || '') + ')') + ' -> rack ' + rack + '. Bet ' + betDefault + ' prompt ready: press b then Enter, then d deal.';
+      const opened = await openBlackjackScreenFor(client, gid, { joinable: false, bet: betDefault, buyin: buyinAmt, statusLineAfterOpen: summary });
+      return { ok: Boolean(opened.ok), gameId: gid, joinResult: jr, buyinResult: br, ...opened };
+    }
+    if (kind === 'chess-multi') {
+      if (!backend.isStaging) {
+        const msg = 'Chess-Multi TTY is staging-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
+        const lobby = screens.lobby;
+        if (lobby) { lobby.state.statusLine = msg; requestRender(); }
+        return { ok: false, error: 'chess_multi_staging_only', message: msg, postsSent: 0 };
+      }
+      const client = opts.client || getChessMultiClient();
+      const playerCount = opts.playerCount !== undefined ? opts.playerCount : 3;
+      const bots = opts.bots !== undefined ? opts.bots : 2;
+      let r;
+      try {
+        if (opts.vsBots === true) r = await client.createPracticeVsBot({ ...opts, playerCount, bots: opts.bots !== undefined ? opts.bots : (playerCount - 1) });
+        else r = await client.createPractice({ ...opts, playerCount, bots, freePlay: true, confirmBuyIn: 0 });
+      } catch (e) {
+        r = { ok: false, error: String((e && e.message) || e) };
+      }
+      if (!r || !r.ok || !(r.gameId || (r.game && r.game.id))) {
+        const msg = (r && (r.error || r.message)) || 'chess_multi_create_failed';
+        const lobby = screens.lobby;
+        if (lobby) { lobby.state.statusLine = 'Chess-Multi create failed: ' + msg; requestRender(); }
+        return { ok: false, error: (r && r.error) || msg, result: r, postsSent: (r && r.postsSent) || 0 };
+      }
+      const gid = r.gameId || r.game.id;
+      state.createdGames.push({ kind: 'chess-multi', id: gid });
+      const opened = await openChessMultiScreenFor(client, gid, { joinable: false, handle: undefined });
+      return { ok: Boolean(opened.ok), gameId: gid, ...opened };
+    }
+    if (kind === 'solitaire') {
+      if (!backend.isStaging) {
+        const msg = 'Solitaire TTY is staging-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
+        const lobby = screens.lobby;
+        if (lobby) { lobby.state.statusLine = msg; requestRender(); }
+        return { ok: false, error: 'solitaire_staging_only', message: msg, postsSent: 0 };
+      }
+      const client = opts.client || getSolitaireClient();
+      let r;
+      try {
+        r = await client.createPractice({
+          draw: opts.draw !== undefined ? opts.draw : 1,
+          capacity: opts.capacity !== undefined ? opts.capacity : 1,
+          playMode: opts.playMode || 'simultaneous',
+          value: opts.value !== undefined ? opts.value : 1,
+        });
+      } catch (e) {
+        r = { ok: false, error: String((e && e.message) || e) };
+      }
+      if (!r || !r.ok || !(r.gameId || (r.game && r.game.id))) {
+        const msg = (r && (r.error || r.message)) || 'solitaire_create_failed';
+        const lobby = screens.lobby;
+        if (lobby) { lobby.state.statusLine = 'Solitaire create failed: ' + msg; requestRender(); }
+        return { ok: false, error: (r && r.error) || msg, result: r };
+      }
+      const gid = r.gameId || r.game.id;
+      state.createdGames.push({ kind: 'solitaire', id: gid });
+      const opened = await openSolitaireScreenFor(client, gid, { joinable: false });
+      return { ok: true, gameId: gid, ...opened };
+    }
+    if (kind === 'stratego') {
+      if (!backend.isStaging) {
+        const msg = 'Stratego TTY is staging-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
+        const lobby = screens.lobby;
+        if (lobby) { lobby.state.statusLine = msg; requestRender(); }
+        return { ok: false, error: 'stratego_staging_only', message: msg, postsSent: 0 };
+      }
+      const client = opts.client || getStrategoClient();
+      let r;
+      try {
+        r = (opts.h2h === true || opts.bots === 0)
+          ? await client.createPracticeH2H({ turnLimit: opts.turnLimit !== undefined ? opts.turnLimit : 0 })
+          : await client.createPracticeVsBot({ turnLimit: opts.turnLimit !== undefined ? opts.turnLimit : 0 });
+      } catch (e) {
+        r = { ok: false, error: String((e && e.message) || e) };
+      }
+      if (!r || !r.ok || !(r.gameId || (r.game && r.game.id))) {
+        const msg = (r && (r.error || r.message)) || 'stratego_create_failed';
+        const lobby = screens.lobby;
+        if (lobby) { lobby.state.statusLine = 'Stratego create failed: ' + msg; requestRender(); }
+        return { ok: false, error: (r && r.error) || msg, result: r };
+      }
+      const gid = r.gameId || r.game.id;
+      state.createdGames.push({ kind: 'stratego', id: gid });
+      const opened = await openStrategoScreenFor(client, gid, { joinable: false, presetArmy: opts.presetArmy });
+      return { ok: true, gameId: gid, ...opened };
+    }
+    if (kind === 'dominoes') {
+      const client = opts.client || getDominoesClient();
+      const r = opts.h2h === true || opts.bots === 0
+        ? await client.createPractice({ mode: opts.mode || 'draw', bots: 0, capacity: opts.capacity || 2, rounds: opts.rounds, autoStart: false })
+        : await client.createPractice({ mode: opts.mode || 'draw', bots: opts.bots !== undefined ? opts.bots : 1, capacity: opts.capacity, rounds: opts.rounds });
+      if (!r || !r.ok) {
+        const msg = (r && (r.error || r.message)) || 'dominoes_create_failed';
+        const lobby = screens.lobby;
+        if (lobby) { lobby.state.statusLine = 'Dominoes create failed: ' + msg; requestRender(); }
+        return { ok: false, error: msg, result: r };
+      }
+      const gid = r.gameId || r.game.id;
+      state.createdGames.push({ kind: 'dominoes', id: gid });
+      const opened = await openDominoesScreenFor(client, gid, { joinable: false });
+      return { ok: true, gameId: gid, ...opened };
+    }
+    if (kind === 'rolling-jokers') {
+      const client = opts.client || getRollingJokersClient();
+      const r = opts.bots === 0 || opts.h2h === true
+        ? await client.createPractice({ bots: 0, capacity: opts.capacity || 2, partners: Boolean(opts.partners), reactionSeconds: opts.reactionSeconds !== undefined ? opts.reactionSeconds : 15 })
+        : await client.createPracticeVsBot({ bots: opts.bots !== undefined ? opts.bots : 1, capacity: opts.capacity || undefined, partners: Boolean(opts.partners), reactionSeconds: opts.reactionSeconds !== undefined ? opts.reactionSeconds : 15 });
+      if (!r || !r.ok) return { ok: false, error: (r && (r.error || r.message)) || 'rolling_jokers_create_failed', result: r };
+      const gid = r.gameId || r.game.id;
+      state.createdGames.push({ kind: 'rolling-jokers', id: gid });
+      const opened = await openRollingJokersScreenFor(client, gid);
+      return { ok: true, gameId: gid, ...opened };
+    }
+    if (kind === 'aggravation') {
+      const client = opts.client || getAggravationClient();
+      const r = opts.bots === 0
+        ? await client.createPractice({ bots: 0, capacity: opts.capacity || 2, boardLayout: opts.boardLayout || 'classic' })
+        : await client.createPracticeVsBot({ bots: opts.bots !== undefined ? opts.bots : 1, capacity: opts.capacity || undefined, boardLayout: opts.boardLayout || 'classic' });
+      if (!r || !r.ok) return { ok: false, error: (r && (r.error || r.message)) || 'aggravation_create_failed', result: r };
+      const gid = r.gameId || r.game.id;
+      state.createdGames.push({ kind: 'aggravation', id: gid });
+      const opened = await openAggravationScreenFor(client, gid);
+      return { ok: true, gameId: gid, ...opened };
+    }
     const wantCubeOn = kind === 'backgammon' && (opts.cube === true || Boolean(opts.cubeRules && typeof opts.cubeRules === 'object'));
     const wantCubeOffExplicit = kind === 'backgammon' && !wantCubeOn && (opts.cube === false || opts.cubeRules === null || opts.cubeRules === 'off');
     const cubeRulesToSend = wantCubeOn
       ? ((opts.cubeRules && typeof opts.cubeRules === 'object') ? opts.cubeRules : defaultPracticePlayableCubeRules())
       : null;
+    const wantFixedBuyIn = kind === 'backgammon' && opts.mode === 'fixed';
     const lobby = screens.lobby;
     if (lobby && state.screenId === 'lobby') {
       lobby.state.statusLine = kind === 'backgammon'
-        ? (wantCubeOn ? 'Creating cube-enabled Backgammon practice...' : (wantCubeOffExplicit ? 'Creating cube-off Backgammon practice...' : 'Creating free Backgammon practice vs bot (cube off)...'))
+        ? (wantFixedBuyIn
+          ? `Creating fixed buy-in Backgammon cube game (buyIn ${opts.buyIn}, confirmBuyIn ${opts.buyIn})...`
+          : (wantCubeOn ? 'Creating cube-enabled Backgammon practice...' : (wantCubeOffExplicit ? 'Creating cube-off Backgammon practice...' : 'Creating free Backgammon practice vs bot (cube off)...')))
         : 'Creating free Chess standard game vs bot...';
       lobby.state.loading = true;
       requestRender();
@@ -427,7 +930,14 @@ function createAppController(opts = {}) {
     let r;
     try {
       if (kind === 'backgammon') {
-        if (wantCubeOn) {
+        if (wantFixedBuyIn) {
+          const buyIn = Number(opts.buyIn);
+          r = await handle.create({
+            mode: 'fixed', buyIn, confirmBuyIn: buyIn, freePlay: false, bot: false,
+            cubeRules: (opts.cubeRules && typeof opts.cubeRules === 'object') ? opts.cubeRules : defaultPracticePlayableCubeRules(),
+            connectPush: true,
+          });
+        } else if (wantCubeOn) {
           const crOpts = { bot: opts.bot === true, cubeRules: cubeRulesToSend, connectPush: true };
           if (opts.cubeStake !== undefined) crOpts.cubeStake = opts.cubeStake;
           r = await handle.createPractice(crOpts);
@@ -457,6 +967,21 @@ function createAppController(opts = {}) {
     state.createdGames.push({ kind, id: gid });
     const res = await openGame(kind, gid, { handle, created: true });
     return { ok: true, gameId: gid, ...res };
+  }
+
+  async function openBank() {
+    if (state.closed) return { ok: false, error: 'app_closed' };
+    state.helpTopic = null;
+    const prev = current;
+    const prevWasGame = prev && gameScreen && prev === gameScreen;
+    if (prevWasGame) gameScreen = null;
+    await safeLeaveScreen(prev, { closeController: prevWasGame });
+    if (!screens.bank) screens.bank = createBankScreen(ctx);
+    const scr = screens.bank;
+    setCurrent(scr, 'bank');
+    if (typeof scr.onEnter === 'function') scr.onEnter();
+    requestRender();
+    return { ok: true, screen: scr };
   }
 
   function ensureDmScreen() {
@@ -550,12 +1075,17 @@ function createAppController(opts = {}) {
       state.closed = true;
       state.helpTopic = null;
 
-      const all = [gameScreen, screens.login, screens.lobby, screens.dm, screens.players].filter(Boolean);
+      const all = [gameScreen, screens.login, screens.lobby, screens.bank, screens.dm, screens.players].filter(Boolean);
       gameScreen = null;
       for (const k of Object.keys(screens)) screens[k] = null;
       for (const s of all) {
         try { if (typeof s.close === 'function') await s.close(); } catch (_) {}
       }
+      if (sharedDomClient) { try { await sharedDomClient.close('app_quit'); } catch (_) {} sharedDomClient = null; }
+      if (sharedStratClient) { try { await sharedStratClient.close('app_quit'); } catch (_) {} sharedStratClient = null; }
+      if (sharedSolClient) { try { await sharedSolClient.close('app_quit'); } catch (_) {} sharedSolClient = null; }
+      if (sharedChessMultiClient) { try { await sharedChessMultiClient.close('app_quit'); } catch (_) {} sharedChessMultiClient = null; }
+      if (sharedBlackjackClient) { try { await sharedBlackjackClient.dispose('app_quit'); } catch (_) {} sharedBlackjackClient = null; }
       try { await backend.close(); } catch (_) {}
       return { ok: true, keptSession: true, loginCount: backend.loginCount, loginPosts: backend.loginPostsOnWire() };
     })();
@@ -621,6 +1151,7 @@ function createAppController(opts = {}) {
     goLobby: (params) => goLobby(params || {}),
     openGame: (kind, id, o) => openGame(kind, id, o || {}),
     newGame: (kind, o) => newGame(kind, o || {}),
+    openBank: () => openBank(),
     openDmThread: (info, o) => openDmThread(info, o || {}),
     openDmList: () => openDmThread(null, { view: 'list' }),
     openPlayers: () => openPlayers(),
@@ -656,6 +1187,7 @@ function createAppController(opts = {}) {
     goLobby,
     openGame,
     newGame,
+    openBank,
     openDmThread,
     openPlayers,
     cycleTheme,
@@ -884,12 +1416,33 @@ async function runLineMode(opts = {}) {
   const writeRaw = s => { try { output.write(String(s) + '\n'); } catch (_) {} };
   function line(s = '') { writeRaw(String(s).replace(/[\r\n]+/g, ' ').replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')); }
 
+  let lineBankClient = null;
+  function getLineBankClient() {
+    if (!backend.isStaging) return null;
+    if (!lineBankClient) {
+      lineBankClient = new BankClient({
+        baseUrl: backend.baseUrl,
+        core: backend.core || null,
+        transport: backend.transport || null,
+        session: backend.session || null,
+      });
+    }
+    return lineBankClient;
+  }
+
   async function closeHandles() {
     for (const k of ['backgammon', 'chess']) {
       const h = lineState.handles[k];
       lineState.handles[k] = null;
       if (h) { try { await h.close('line_close'); } catch (_) {} }
     }
+    if (lineBankClient) { try { await lineBankClient.close(); } catch (_) {} lineBankClient = null; }
+    if (backend._lineRjClient) { try { await backend._lineRjClient.close({ logout: false }); } catch (_) {} backend._lineRjClient = null; }
+    if (backend._lineDominoesClient) { try { await backend._lineDominoesClient.close('line_close'); } catch (_) {} backend._lineDominoesClient = null; }
+    if (backend._lineStrategoClient) { try { await backend._lineStrategoClient.close('line_close'); } catch (_) {} backend._lineStrategoClient = null; }
+    if (backend._lineSolitaireClient) { try { await backend._lineSolitaireClient.close('line_close'); } catch (_) {} backend._lineSolitaireClient = null; }
+    if (backend._lineChessMultiClient) { try { await backend._lineChessMultiClient.close('line_close'); } catch (_) {} backend._lineChessMultiClient = null; }
+    if (backend._lineBlackjackClient) { try { await backend._lineBlackjackClient.dispose('line_close'); } catch (_) {} backend._lineBlackjackClient = null; }
   }
 
   let quitPromise = null;
@@ -964,6 +1517,16 @@ async function runLineMode(opts = {}) {
           '  cube preview | offer [confirm|<quoteKey>] | accept | decline | approve | withdraw',
           '  (bg cube ... aliases: double -> cube offer, accept-double, decline-double; cube offer bare on cube game never POSTs)',
           '  chess create [w|b] | open <id> | show, chess move <e2e4|first>, move <e2e4>',
+          '  bg create practice [cube|bot] | bg create fixed <buyIn 1..100000> [cube-off] | bg create traditional <buyIn 1..100000> (reserve 3x confirm)',
+          '  bg create casino [v1,v2,v3,v4] [buyIn] (checkerValues default 10,10,10,10, cubeRules first:either default)',
+          '  bank | bank tx [n] | bank transfer <targetKey> <amount> | bank shop | bank buy <id> (staging bank-core, existing session cookie)',
+          '  aggravation create [bots N|h2h] [capacity] [folk-art] | aggravation open <id> | aggravation show [id] | aggravation roll [id] | aggravation move <legalId|first> [id]',
+          '  rj create [bots N|h2h] [capacity] [partners] | rj open <id> | rj show [id] | rj draw <deck|-1|0..3> [id] | rj play <legalId|first> [id] | rj discard <cardIdx> [id] | rj defend [source] [id]',
+          '  dominoes (dom) create [draw|chickenfoot|mexican] [bots N|h2h] [capacity N] [rounds 1|10] | open [id] | show [id] | play <index|first> [end] [id] | draw [id] | pass [id]',
+          '  stratego (strat) create [h2h] | open <id> | show [id] | setup [id] | ready [id] | move <e2e4|from to|first> [id] | draw [id] | decline [id] (staging only)',
+          '  solitaire (sol) create <draw1|draw3|1|3> [capacity 2] | open [id] | show [id] | draw [id] | move <waste-f1|t3-t5|first> [id] | finish [id]',
+          '  multi (chess-multi) create [3|4] [botsN] | open [id] | show [id] | move <e2e4> | resign [id] (staging only)',
+          '  blackjack (bj) create [name] | open [id] | tables | join <seat> | buyin <n> | bet <n> | deal | hit | stand | double | split | chat <text> | leave | close',
           '  dm [networkId | send <networkId> <text>], login <user> <pass> (explicit only), logout (revoke), quit (keep session)',
         ]) line(l);
         promptIfTty();
@@ -1121,6 +1684,863 @@ async function runLineMode(opts = {}) {
         return;
       }
 
+      if (cmd === 'bank') {
+        const bc = getLineBankClient();
+        if (!bc) { line('Bank: unavailable — bank-core BankClient is staging-only (' + backend.baseUrl + ' != ' + STAGING_ORIGIN + ').'); promptIfTty(); return; }
+        const subB = String(rest[0] || '').toLowerCase();
+        if (!subB || subB === 'show' || subB === 'balance') {
+          const r = await bc.getBank();
+          if (!r || !r.ok) {
+            line(`Bank: ok=false status=${(r && r.status) || 0} error=${(r && r.error) || 'bank_failed'} message="${(r && r.message) || ''}" loginCount=${backend.loginCount}`);
+          } else {
+            const b = r.bank;
+            line(`Bank: ok=true balance=${b.balance} currency=${b.currency} lifetimeWinnings=${b.lifetimeWinnings} tournamentWinnings=${b.tournamentWinnings} lifetimeCashWinnings=${b.lifetimeCashWinnings} cashGameNet=${b.cashGameNet} txCount=${b.transactions.length} loginCount=${backend.loginCount}`);
+            for (const t of b.transactions.slice(0, 5)) line('  tx: ' + formatBankTxLine(t) + ' type=' + t.type);
+          }
+        } else if (subB === 'tx') {
+          const nRaw = Number(rest[1]);
+          const limit = Number.isSafeInteger(nRaw) && nRaw > 0 ? Math.min(60, nRaw) : 10;
+          const r = await bc.listTransactions({ limit });
+          if (!r || !r.ok) {
+            line(`Bank tx: ok=false error=${(r && r.error) || 'tx_failed'} message="${(r && r.message) || ''}" loginCount=${backend.loginCount}`);
+          } else {
+            line(`Bank tx: ok=true count=${r.count} totalAvailable=${r.totalAvailable} balance=${r.balance} currency=${r.currency} endpoint=${r.endpoint} loginCount=${backend.loginCount}`);
+            r.transactions.forEach((t, i) => line(`  [${i + 1}] ${formatBankTxLine(t)} type=${t.type}`));
+          }
+        } else if (subB === 'transfer') {
+          const targetKey = rest[1];
+          const amount = rest[2] !== undefined ? Number(rest[2]) : NaN;
+          if (!targetKey || !Number.isSafeInteger(amount) || amount < 1) {
+            line('Usage: bank transfer <targetKey> <amount> (amount integer >= 1; POST sent once)');
+          } else {
+            const prev = await bc.previewTransfer({ targetKey, amount });
+            if (prev && prev.ok) {
+              const te = prev.transferEligibility;
+              line(`Bank transfer preview: targetKey=${prev.targetKey} amount=${prev.amount} balanceBefore=${prev.balance} balanceAfter=${prev.balanceAfter} canReceiveFunds=${prev.canReceiveFunds} blocked=${prev.eligibilityBlocked}${te && te.error ? ' eligibilityError=' + te.error : ''}${te && te.unlockAt ? ' unlockAt=' + te.unlockAt : ''}${te && te.unlockAtIso ? ' unlockAtIso=' + te.unlockAtIso : ''} transferPostsInPreview=0`);
+            } else {
+              line(`Bank transfer preview: ok=false error=${(prev && prev.error) || 'preview_failed'} message="${(prev && prev.message) || ''}" (no /transfer POST in preview)`);
+            }
+            const r = await bc.transfer({ targetKey, amount, ...(prev && prev.ok && prev.requestId ? { requestId: prev.requestId } : {}) });
+            if (r && r.ok) {
+              line(`Bank transfer: ok=true status=${r.status} amount=${amount} balance=${r.balance} duplicate=${Boolean(r.duplicate)} completed=${Boolean(r.completed)} pending=${Boolean(r.pending)} postsSent=${r.postsSent} loginCount=${backend.loginCount}`);
+            } else {
+              const uAt = r && r.raw && r.raw.unlockAt !== undefined ? r.raw.unlockAt : (r && r.unlockAt);
+              line(`Bank transfer: ok=false status=${(r && r.status) || 0} error=${(r && r.error) || 'transfer_failed'} message="${(r && r.message) || ''}"${uAt !== undefined && uAt !== null ? ' unlockAt=' + uAt : ''}${r && r.unlockAtIso ? ' unlockAtIso=' + r.unlockAtIso : ''} postsSent=${(r && r.postsSent) || 0} loginCount=${backend.loginCount}`);
+            }
+          }
+        } else if (subB === 'shop') {
+          const r = await bc.getInventory();
+          if (!r || !r.ok) {
+            line(`Bank shop: ok=false status=${(r && r.status) || 0} error=${(r && r.error) || 'shop_failed'} message="${(r && r.message) || ''}" loginCount=${backend.loginCount}`);
+          } else {
+            const filter = rest[1] ? String(rest[1]).toLowerCase() : null;
+            const items = filter ? r.items.filter(it => String(it.id).toLowerCase().includes(filter) || String(it.name).toLowerCase().includes(filter)) : r.items;
+            line(`Bank shop: ok=true count=${r.items.length} matched=${items.length} bank=${r.bank} loginCount=${backend.loginCount}`);
+            for (const it of items.slice(0, 40)) {
+              const tag = (it.access === 'owned' || it.available === true) ? 'owned' : (it.access || 'locked');
+              line(`  ${it.id} | ${it.name} | type=${it.type} | price=${it.price} | ${tag}`);
+            }
+          }
+        } else if (subB === 'buy') {
+          const id = rest[1] ? String(rest[1]).trim() : '';
+          if (!id) {
+            line('Usage: bank buy <id>');
+          } else {
+            const gi = await bc.getInventory();
+            if (!gi || !gi.ok) {
+              line(`Bank buy: ok=false error=${(gi && gi.error) || 'inventory_unavailable'} postsSent=0 loginCount=${backend.loginCount}`);
+            } else {
+              const item = gi.items.find(it => it.id === id);
+              if (!item) {
+                line(`Bank buy: ok=false local=true error=item_not_in_inventory_catalog id=${id} postsSent=0 loginCount=${backend.loginCount}`);
+              } else if (item.access === 'owned' || item.available === true) {
+                line(`Bank buy: ok=true alreadyOwned=true purchased=false postsSent=0 id=${id} balance=${gi.bank} message="Item already owned; no purchase POST sent." loginCount=${backend.loginCount}`);
+              } else {
+                const r = await bc.purchaseInventoryItem({ id, price: item.price }, { preloadedInventory: gi.inventory });
+                if (r && r.alreadyOwned) {
+                  line(`Bank buy: ok=true alreadyOwned=true purchased=false postsSent=${r.postsSent} id=${id} balance=${r.balance} message="${r.message || ''}" loginCount=${backend.loginCount}`);
+                } else if (r && r.ok && r.purchased) {
+                  line(`Bank buy: ok=true alreadyOwned=false purchased=true postsSent=${r.postsSent} id=${id} price=${r.price} balanceBefore=${r.previousBalance} balanceAfter=${r.balance} balanceDelta=${r.balanceDelta} loginCount=${backend.loginCount}`);
+                } else {
+                  line(`Bank buy: ok=false alreadyOwned=false purchased=${Boolean(r && r.purchased)} postsSent=${(r && r.postsSent) || 0} status=${(r && r.status) || 0} error=${(r && r.error) || 'purchase_failed'} message="${(r && r.message) || ''}" loginCount=${backend.loginCount}`);
+                }
+              }
+            }
+          }
+        } else {
+          line('Usage: bank | bank tx [n] | bank transfer <targetKey> <amount> | bank shop | bank buy <id>');
+        }
+        promptIfTty();
+        return;
+      }
+
+      if (cmd === 'aggravation' || cmd === 'ag') {
+        const { AggravationClient } = require('./aggravation-core.cjs');
+        if (!backend._lineAggravationClient) {
+          backend._lineAggravationClient = new AggravationClient({
+            core: backend.core || null,
+            transport: backend.transport,
+            session: backend.session,
+          });
+        }
+        const client = backend._lineAggravationClient;
+        const sub0 = String(rest[0] || 'show').toLowerCase();
+        const arg1 = rest[1];
+        const clean = (s) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').slice(0, 120);
+        try {
+          if (sub0 === 'create') {
+
+            const h2h = arg1 === 'h2h';
+            const boardLayout = rest.includes('folk-art') ? 'folk-art' : 'classic';
+            const capTok = rest.slice(1).find(t => /^\d+$/.test(t) && !(t === arg1 && !h2h && Number(t) >= 2 && Number(t) <= 6 && false));
+            let capacity, bots;
+            if (h2h) { capacity = Number(capTok || 2); bots = 0; }
+            else {
+              const b = arg1 !== undefined && /^\d+$/.test(arg1) ? Number(arg1) : 1;
+              bots = b;
+              const afterBots = rest.slice(arg1 !== undefined && /^\d+$/.test(arg1) ? 2 : 1).find(t => /^\d+$/.test(t));
+              capacity = afterBots ? Number(afterBots) : Math.max(2, bots + 1);
+            }
+            void capTok;
+            const r = h2h
+              ? await client.createPractice({ bots: 0, capacity, boardLayout, bind: false, autoStart: false })
+              : await client.createPracticeVsBot({ bots, capacity, boardLayout, bind: false, autoStart: true });
+            line(`aggravation create ok=${r.ok} id=${r.gameId || '-'} status=${r.status || (r.game && r.game.status) || '-'} phase=${(r.game && r.game.phase) || '-'} err=${clean(r.error || '')}`);
+          } else if (sub0 === 'open') {
+            const id = arg1 || client.gameId;
+            if (!id) { line('aggravation open requires <id>'); promptIfTty(); return; }
+            client.gameId = id;
+            const b = await client.bind(id, { reason: 'line_open' });
+            const g = await client.getState({ forceUnbound: false }) || client.store.game;
+            line(`aggravation open id=${id} bound=${Boolean(b && b.verified)} status=${g && g.status} turn=${g && g.turn} seat=${g && g.seat} phase=${g && g.phase} legal=${g && g.legal ? g.legal.length : 0}`);
+          } else if (sub0 === 'show') {
+            const id = arg1 || client.gameId;
+            if (!id) { line('aggravation show requires <id>'); promptIfTty(); return; }
+            const f = await client.fetchAuthoritativeGame(id);
+            const g = f.game;
+            const s = (g && g.state) || {};
+            line(`aggravation show id=${id} ok=${f.ok} status=${g && g.status} v=${g && g.version} turn=${g && g.turn} seat=${g && g.seat} phase=${g && g.phase} die=${s.die} legal=${g && g.legal ? g.legal.length : 0} len=${s.length} seg=${s.segments} step=${s.step} marbles=${JSON.stringify(s.marbles || [])}`);
+          } else if (sub0 === 'roll') {
+            const id = arg1 || client.gameId;
+            if (id) { client.gameId = id; client.store.gameId = id; }
+            const r = await client.roll({ unboundRefresh: true });
+            const s = (r.game && r.game.state) || {};
+            line(`aggravation roll ok=${r.ok} phase=${(r.game && r.game.phase) || '-'} die=${s.die} turn=${r.game && r.game.turn} legal=${r.game && r.game.legal ? r.game.legal.length : 0} err=${clean(r.error || '')}`);
+          } else if (sub0 === 'move') {
+            const mv = arg1 !== undefined ? arg1 : 'first';
+            const gid = rest[2] || client.gameId;
+            if (gid) { client.gameId = gid; client.store.gameId = gid; }
+            const r = await client.move(mv === 'first' ? null : mv, { unboundRefresh: true });
+            line(`aggravation move ok=${r.ok} move=${clean(mv)} turn=${r.game && r.game.turn} phase=${r.game && r.game.phase} status=${r.game && r.game.status} err=${clean(r.error || '')}`);
+          } else if (sub0 === 'pass') {
+            if (arg1) { client.gameId = arg1; client.store.gameId = arg1; }
+            const r = await client.pass({ unboundRefresh: true });
+            line(`aggravation pass ok=${r.ok} turn=${r.game && r.game.turn} phase=${r.game && r.game.phase} err=${clean(r.error || '')}`);
+          } else if (sub0 === 'cancel' || sub0 === 'resign') {
+            if (arg1) { client.gameId = arg1; client.store.gameId = arg1; }
+            const r = await client.cleanupGame();
+            line(`aggravation ${sub0} ok=${r.ok} status=${r.status || '-'} err=${clean(r.error || '')}`);
+          } else {
+            line('Usage: aggravation create [bots N | h2h] [capacity 2-6] [folk-art] | aggravation open <id> | aggravation show [id] | aggravation roll [id] | aggravation move <legalId|first> [id] | aggravation pass [id] | aggravation cancel [id]');
+          }
+        } catch (e) {
+          line(`aggravation ${sub0} exception=${clean(e && e.message)}`);
+        }
+        promptIfTty();
+        return;
+      }
+
+      if (cmd === 'rj' || cmd === 'rolling-jokers') {
+        const { RollingJokersClient, normalizeDrawSource, cardFaceLabel } = require('./rolling-jokers-core.cjs');
+        if (!backend._lineRjClient) {
+          backend._lineRjClient = new RollingJokersClient({
+            core: backend.core || null,
+            transport: backend.transport,
+            session: backend.session,
+          });
+        }
+        const client = backend._lineRjClient;
+        const sub0 = String(rest[0] || 'show').toLowerCase();
+        const arg1 = rest[1];
+        const clean = (s) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').slice(0, 200);
+        try {
+          if (sub0 === 'create') {
+            const h2h = arg1 === 'h2h' || rest.includes('h2h');
+            const bIdx = rest.indexOf('bots');
+            const bots = bIdx >= 0 ? Number(rest[bIdx + 1]) : (arg1 !== undefined && /^\d+$/.test(arg1) ? Number(arg1) : 1);
+            const nums = rest.slice(1).filter((tok, idx, arr) => /^\d+$/.test(tok) && !(bIdx >= 0 && (rest.slice(1).indexOf(tok) === bIdx - 1)) && !(arg1 !== undefined && /^\d+$/.test(arg1) && tok === arg1));
+            let capacity = Math.max(2, (h2h ? 0 : bots) + 1);
+            if (bIdx >= 0) { const after = rest.slice(bIdx + 2).find(tok => /^\d+$/.test(tok)); if (after) capacity = Number(after); }
+            else if (arg1 === 'h2h') { const c = rest.slice(2).find(tok => /^\d+$/.test(tok)); if (c) capacity = Number(c); }
+            else if (/^\d+$/.test(arg1 || '') && rest[2] && /^\d+$/.test(rest[2])) capacity = Number(rest[2]);
+            void nums;
+            const partners = rest.includes('partners');
+            const rtIdx = rest.indexOf('rt');
+            const reactionSeconds = rtIdx >= 0 ? Number(rest[rtIdx + 1]) : 15;
+            const r = h2h
+              ? await client.createPractice({ bots: 0, capacity, partners, reactionSeconds, bind: false, autoStart: false })
+              : await client.createPracticeVsBot({ bots, capacity, partners, reactionSeconds, bind: false, autoStart: true });
+            line(`rj create ok=${r.ok} id=${r.gameId || '-'} status=${r.status || (r.game && r.game.status) || '-'} phase=${(r.game && r.game.phase) || '-'} players=${r.game && r.game.players ? r.game.players.length : '-'} err=${clean(r.error || '')}`);
+          } else if (sub0 === 'open') {
+            const id = arg1 || client.gameId;
+            if (!id) { line('rj open requires <id>'); promptIfTty(); return; }
+            client.gameId = id; client.store.gameId = id;
+            try { await client.connectPush(); } catch (_) {}
+            let b = await client.bind(id, { reason: 'line_open' });
+            if (!(b && b.verified)) b = await client.bind(id, { reason: 'line_open_retry', forceProbe: true });
+            const g = await client.getState({ forceUnbound: false }) || client.store.game;
+            line(`rj open id=${id} bound=${Boolean(b && b.verified)} status=${g && g.status} turn=${g && g.turn} seat=${g && g.seat} phase=${g && g.phase} legal=${g && g.legal ? g.legal.length : 0}`);
+          } else if (sub0 === 'show') {
+            const id = arg1 || client.gameId;
+            if (!id) { line('rj show requires <id>'); promptIfTty(); return; }
+            const f = await client.fetchAuthoritativeGame(id);
+            const g = f.game, s = (g && g.state) || {};
+            line(`rj show id=${id} ok=${f.ok} status=${g && g.status} v=${g && g.version} turn=${g && g.turn} seat=${g && g.seat} phase=${g && g.phase || s.phase} legal=${g && g.legal ? g.legal.length : 0} hand=${(s.hand || []).map(c => cardFaceLabel(c, true)).join(',')} handCounts=${JSON.stringify(s.handCounts || [])} deck=${s.deckCount} discard=${cardFaceLabel(s.discard, true)} market=${(s.market || []).map(c => cardFaceLabel(c, true)).join(',')} pending=${g && g.pending ? 'canDefend:' + g.pending.canDefend : 'none'}`);
+          } else if (sub0 === 'draw') {
+            const src = normalizeDrawSource(arg1 !== undefined ? arg1 : -1);
+            const gid = rest[2] || client.gameId;
+            if (gid) { client.gameId = gid; client.store.gameId = gid; }
+            const r = await client.draw(src === null ? arg1 : src, { unboundRefresh: true });
+            line(`rj draw ok=${r.ok} source=${src} phase=${(r.game && r.game.phase) || '-'} hand=${r.game && r.game.state && r.game.state.hand ? r.game.state.hand.length : '-'} turn=${r.game && r.game.turn} err=${clean(r.error || '')}`);
+          } else if (sub0 === 'play' || sub0 === 'move') {
+            const mv = arg1 !== undefined ? arg1 : 'first';
+            const gid = rest[2] || client.gameId;
+            if (gid) { client.gameId = gid; client.store.gameId = gid; }
+            const r = await client.play(mv === 'first' ? null : mv, { unboundRefresh: true });
+            line(`rj play ok=${r.ok} move=${clean(mv)} turn=${r.game && r.game.turn} phase=${r.game && r.game.phase} status=${r.game && r.game.status} pending=${r.game && r.game.pending ? 'yes' : 'no'} err=${clean(r.error || '')}`);
+          } else if (sub0 === 'discard' || sub0 === 'pass') {
+            const ci = Number(arg1 !== undefined ? arg1 : 0);
+            const gid = rest[2] || client.gameId;
+            if (gid) { client.gameId = gid; client.store.gameId = gid; }
+            const r = await client.discard(Number.isFinite(ci) ? ci : arg1, { unboundRefresh: true });
+            line(`rj discard ok=${r.ok} card=${clean(arg1 || 0)} turn=${r.game && r.game.turn} phase=${r.game && r.game.phase} err=${clean(r.error || '')}`);
+          } else if (sub0 === 'defend') {
+            const src = arg1 !== undefined ? normalizeDrawSource(arg1) : -1;
+            const gid = rest[2] || client.gameId;
+            if (gid) { client.gameId = gid; client.store.gameId = gid; }
+            const r = await client.defend(src === null ? arg1 : src, { unboundRefresh: true });
+            line(`rj defend ok=${r.ok} source=${src} turn=${r.game && r.game.turn} phase=${r.game && r.game.phase} pending=${r.game && r.game.pending ? 'yes' : 'no'} err=${clean(r.error || '')}`);
+          } else if (sub0 === 'ready') {
+            if (arg1) { client.gameId = arg1; client.store.gameId = arg1; }
+            const r = await client.ready({ ready: true });
+            line(`rj ready ok=${r.ok} status=${r.game && r.game.status} err=${clean(r.error || '')}`);
+          } else if (sub0 === 'join') {
+            if (arg1) { client.gameId = arg1; client.store.gameId = arg1; }
+            const r = await client.join(arg1 || client.gameId);
+            line(`rj join ok=${r.ok} seat=${r.game && r.game.seat} status=${r.game && r.game.status} err=${clean(r.error || '')}`);
+          } else if (sub0 === 'cancel' || sub0 === 'resign') {
+            if (arg1) { client.gameId = arg1; client.store.gameId = arg1; }
+            const r = await client.cleanupGame();
+            line(`rj ${sub0} ok=${r.ok} status=${r.status || '-'} err=${clean(r.error || '')}`);
+          } else {
+            line('Usage: rj create [bots N|h2h] [capacity 2-8] [partners] | rj open <id> | rj show [id] | rj draw <deck|-1|0..3> [id] | rj play <legalId|first> [id] | rj discard <cardIdx> [id] | rj defend [source -1|0..3] [id]');
+          }
+        } catch (e) {
+          line(`rj ${sub0} exception=${clean(e && e.message)}`);
+        }
+        promptIfTty();
+        return;
+      }
+
+      if (cmd === 'dominoes' || cmd === 'dom') {
+        const { DominoesClient, MODES, chainEndsOf } = require('./dominoes-core.cjs');
+        if (!backend._lineDominoesClient) {
+          backend._lineDominoesClient = new DominoesClient({
+            core: backend.core || null,
+            transport: backend.transport,
+            session: backend.session,
+          });
+        }
+        const client = backend._lineDominoesClient;
+        const sub0 = String(rest[0] || 'show').toLowerCase();
+        const arg1 = rest[1];
+        const arg2 = rest[2];
+        const clean = (s) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').slice(0, 200);
+        const tileTxt = (t) => (Array.isArray(t) && t.length >= 2 ? String(t[0]) + '|' + String(t[1]) : '?');
+        const isEndToken = (t) => typeof t === 'string' && (t === 'left' || t === 'right' || t === 'start' || t.startsWith('train-') || /^\d+:\d+$/.test(t));
+        try {
+          if (sub0 === 'create') {
+            const subArgs = rest.slice(1);
+            const h2h = subArgs.includes('h2h');
+            let mode = 'draw';
+            for (let i = 0; i < subArgs.length; i++) {
+              if (MODES.includes(String(subArgs[i]).toLowerCase())) mode = String(subArgs[i]).toLowerCase();
+              if (subArgs[i] === 'mode' && MODES.includes(String(subArgs[i + 1] || '').toLowerCase())) mode = String(subArgs[i + 1]).toLowerCase();
+            }
+            const bIdx = subArgs.indexOf('bots');
+            let bots;
+            if (h2h) bots = 0;
+            else if (bIdx >= 0 && subArgs[bIdx + 1] !== undefined && /^\d+$/.test(subArgs[bIdx + 1])) bots = Number(subArgs[bIdx + 1]);
+            else {
+              const bare = subArgs.find((t, i) => /^\d+$/.test(t) && !['capacity', 'bots', 'rounds', 'mode'].includes(subArgs[i - 1]));
+              bots = bare !== undefined ? Number(bare) : 1;
+            }
+            let capacity = Math.max(2, bots + 1);
+            const cIdx = subArgs.indexOf('capacity');
+            if (cIdx >= 0 && subArgs[cIdx + 1] !== undefined && /^\d+$/.test(subArgs[cIdx + 1])) capacity = Number(subArgs[cIdx + 1]);
+            else {
+              const bareAll = subArgs.filter((t, i) => /^\d+$/.test(t) && !['capacity', 'bots', 'rounds', 'mode'].includes(subArgs[i - 1]));
+              if (bareAll.length >= 2) capacity = Number(bareAll[1]);
+            }
+            const opts = { mode, bots, capacity, bind: false, autoStart: !h2h && bots >= 0 };
+            const rIdx = subArgs.indexOf('rounds');
+            if (rIdx >= 0 && subArgs[rIdx + 1] !== undefined) opts.rounds = Number(subArgs[rIdx + 1]);
+            if (h2h) opts.autoStart = false;
+            const r = await client.createPractice(opts);
+            line(`dominoes create ok=${r.ok} id=${r.gameId || '-'} mode=${r.mode || (r.game && r.game.mode) || mode} status=${r.status || '-'} turn=${r.game && r.game.turn} seat=${r.game && r.game.seat} players=${r.game && r.game.players ? r.game.players.length : '-'} err=${clean(r.error || '')}`);
+          } else if (sub0 === 'open') {
+            const id = arg1 || client.gameId;
+            if (!id) { line('dominoes open requires <id>'); promptIfTty(); return; }
+            client._resetStoreForNewGame(id);
+            client.gameId = id; client.store.gameId = id;
+            try { await client.connectPush({ timeoutMs: 8000 }); } catch (_) {}
+            let b = await client.bind(id, { reason: 'line_open' });
+            if (!(b && b.verified)) b = await client.bind(id, { reason: 'line_open_retry', forceProbe: true });
+            const g = await client.getState({ forceUnbound: false }) || client.store.game;
+            line(`dominoes open id=${id} bound=${Boolean(b && b.verified)} status=${g && g.status} mode=${g && g.mode} turn=${g && g.turn} seat=${g && g.seat} pool=${g && g.pool} legal=${g && g.legal ? g.legal.length : 0}`);
+          } else if (sub0 === 'show') {
+            const id = arg1 || client.gameId;
+            if (!id) { line('dominoes show id=- ok=false err=no_game_id'); promptIfTty(); return; }
+            const f = await client.show(id);
+            const g = f.game || {};
+            const ends = chainEndsOf(g.chain || []);
+            const legal = Array.isArray(g.legal) ? g.legal : [];
+            const hand = Array.isArray(g.hand) ? g.hand : [];
+            const chain = Array.isArray(g.chain) ? g.chain : [];
+            line(`dominoes show id=${id} ok=${f.ok} mode=${g.mode || '-'} status=${g.status || '-'} v=${g.version} turn=${g.turn} seat=${g.seat} pool=${g.pool} legal=${legal.length} hand=${hand.map(tileTxt).join(',')} chainLen=${chain.length} counts=${JSON.stringify(g.counts || [])} scores=${JSON.stringify(g.scores || g.totals || null)} passes=${g.passes !== undefined ? g.passes : '-'} ends=L:${ends.left === null ? '-' : ends.left}/R:${ends.right === null ? '-' : ends.right}`);
+          } else if (sub0 === 'play' || sub0 === 'move') {
+            let indexArg = arg1;
+            let endArg;
+            let gid;
+            if (indexArg !== undefined && indexArg !== 'first' && isEndToken(indexArg)) {
+
+              endArg = indexArg;
+              indexArg = 'first';
+              gid = arg2 || client.gameId;
+            } else {
+              if (isEndToken(arg2)) { endArg = arg2; gid = rest[3] || client.gameId; }
+              else { gid = arg2 || client.gameId; }
+            }
+            if (gid) { client.gameId = gid; client.store.gameId = gid; }
+            let r;
+            if (indexArg === undefined || indexArg === 'first') {
+              const spec = endArg ? { end: endArg } : null;
+              r = await client.play(spec, { gameId: gid || client.gameId, unboundRefresh: true });
+            } else {
+              const idx = Number(indexArg);
+              r = endArg
+                ? await client.play(idx, endArg, { gameId: gid || client.gameId, unboundRefresh: true })
+                : await client.play(Number.isFinite(idx) ? idx : indexArg, { gameId: gid || client.gameId, unboundRefresh: true });
+            }
+            const ng = r.game || {};
+            const lastEnd = r.actionGame && r.actionGame.lastMove && r.actionGame.lastMove.end !== undefined ? r.actionGame.lastMove.end : (endArg || '');
+            line(`dominoes play ok=${r.ok} index=${clean(indexArg !== undefined ? indexArg : 'first')} end=${clean(lastEnd)} turn=${ng.turn} legal=${Array.isArray(ng.legal) ? ng.legal.length : '-'} status=${ng.status || '-'} err=${clean(r.error || '')}`);
+          } else if (sub0 === 'draw') {
+            const gid = arg1 || client.gameId;
+            if (gid) { client.gameId = gid; client.store.gameId = gid; }
+            const r = await client.draw({ gameId: gid || client.gameId, unboundRefresh: true });
+            line(`dominoes draw ok=${r.ok} pool=${r.game ? r.game.pool : '-'} hand=${r.game && r.game.hand ? r.game.hand.length : '-'} turn=${r.game && r.game.turn} status=${(r.game && r.game.status) || '-'} err=${clean(r.error || '')}`);
+          } else if (sub0 === 'pass') {
+            const gid = arg1 || client.gameId;
+            if (gid) { client.gameId = gid; client.store.gameId = gid; }
+            const r = await client.pass({ gameId: gid || client.gameId, unboundRefresh: true });
+            line(`dominoes pass ok=${r.ok} turn=${r.game && r.game.turn} status=${(r.game && r.game.status) || '-'} pool=${r.game ? r.game.pool : '-'} err=${clean(r.error || '')}`);
+          } else if (sub0 === 'join') {
+            const gid = arg1 || client.gameId;
+            if (!gid) { line('dominoes join requires <id>'); promptIfTty(); return; }
+            const r = await client.join({ gameId: gid, unboundRefresh: true });
+            line(`dominoes join ok=${r.ok} seat=${r.game && r.game.seat} status=${(r.game && r.game.status) || '-'} err=${clean(r.error || '')}`);
+          } else if (sub0 === 'list') {
+            const l = await client.list({ bind: arg1 !== 'unbound' });
+            line(`dominoes list ok=${l.ok} count=${l.games.length} bound=${Boolean(l.boundVerified)}`);
+          } else if (sub0 === 'cancel' || sub0 === 'resign' || sub0 === 'cleanup') {
+            if (arg1) { client.gameId = arg1; client.store.gameId = arg1; }
+            const r = await client.cleanupGame({ gameId: arg1 || client.gameId });
+            line(`dominoes ${sub0} ok=${r.ok} status=${r.status || '-'} err=${clean((r.raw && r.raw.error) || r.error || '')}`);
+          } else {
+            line('Usage: dominoes (dom) create [draw|chickenfoot|mexican] [bots N|h2h] [capacity N] [rounds 1|10] | open [id] | show [id] | play <index|first> [end] [id] | draw [id] | pass [id] | join <id> | cancel|resign|cleanup [id]');
+          }
+        } catch (e) {
+          line(`dominoes ${sub0} exception=${clean(e && e.message)}`);
+        }
+        promptIfTty();
+        return;
+      }
+
+      if (cmd === 'stratego' || cmd === 'strat') {
+        if (!backend.isStaging) {
+          line('Stratego line commands are staging-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).');
+          promptIfTty();
+          return;
+        }
+        const { StrategoClient, DEFAULT_ARMY } = require('./stratego-core.cjs');
+        const { parseMoveInput } = require('./tui/screens/stratego.cjs');
+        const { coordName: coordNameSafe } = require('./stratego-core.cjs');
+        if (!backend._lineStrategoClient) {
+          backend._lineStrategoClient = new StrategoClient({
+            core: backend.core || null,
+            transport: backend.transport,
+            session: backend.session,
+          });
+        }
+        const client = backend._lineStrategoClient;
+        const sub0 = String(rest[0] || 'show').toLowerCase();
+        const clean = (s) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').slice(0, 200);
+        const isGameIdTok = (t) => typeof t === 'string' && /^[A-Za-z0-9_-]{16,64}$/.test(t);
+        const extractGid = (tokens) => {
+          const arr = Array.isArray(tokens) ? tokens.slice() : [];
+          for (let i = arr.length - 1; i >= 0; i--) {
+            if (isGameIdTok(arr[i])) { const id = arr[i]; arr.splice(i, 1); return { gid: id, restToks: arr }; }
+          }
+          return { gid: client.gameId || null, restToks: arr };
+        };
+        const briefErr = (r) => clean((r && (r.error || (r.raw && r.raw.error))) || '') + (r && r.local ? ` (local postsSent=${r.postsSent !== undefined ? r.postsSent : 0})` : '');
+        try {
+          if (sub0 === 'create') {
+            const subArgs = rest.slice(1).map(a => String(a).toLowerCase());
+            const h2h = subArgs.includes('h2h') || subArgs.includes('human') || subArgs.includes('open');
+            const tlIdx = subArgs.indexOf('turnlimit');
+            const turnLimit = tlIdx >= 0 && subArgs[tlIdx + 1] !== undefined ? Number(subArgs[tlIdx + 1]) : 0;
+            const r = h2h
+              ? await client.createPracticeH2H({ turnLimit })
+              : await client.createPracticeVsBot({ turnLimit });
+            line(`stratego create ok=${r.ok} id=${r.gameId || '-'} mode=${h2h ? 'h2h' : 'bot'} status=${r.status || '-'} seat=${r.seat} turn=${r.game && r.game.turn} bound=${Boolean(r.boundVerified)} buyIn=${r.buyIn} err=${briefErr(r)}`);
+          } else if (sub0 === 'open') {
+            const id = arg1 || client.gameId;
+            if (!id) { line('stratego open requires <id>'); promptIfTty(); return; }
+            const r = await client.open(id, { focus: true });
+            const g = r.game || client.store.game || {};
+            line(`stratego open id=${id} ok=${r.ok} bound=${Boolean(r.bound)} verified=${Boolean(r.verified)} status=${g.status} v=${g.version} turn=${g.turn} seat=${g.seat} ply=${g.ply} legal=${Array.isArray(r.legal) ? r.legal.length : 0} chatBound=${client.isChatBound(id)} drawOffer=${g.drawOffer === null || g.drawOffer === undefined ? 'null' : g.drawOffer}`);
+          } else if (sub0 === 'show') {
+            const id = arg1 || client.gameId;
+            if (!id) { line('stratego show id=- ok=false err=no_game_id'); promptIfTty(); return; }
+            const f = await client.show(id, { apply: true });
+            const g = f.game || {};
+            const pc = f.pieceCounts || client.pieceCounts(g);
+            const readyFlags = Array.isArray(g.players) ? g.players.map(p => Boolean(p && p.ready)) : [];
+            line(`stratego show id=${id} ok=${f.ok} status=${g.status || '-'} v=${g.version} turn=${g.turn} seat=${g.seat} ply=${g.ply} legal=${f.legal.length} drawOffer=${f.drawOffer === null ? 'null' : f.drawOffer} ready=${JSON.stringify(readyFlags)} own=${pc.own} foe=${pc.enemy} lakes=${pc.lakes} unrevealedFoe=${pc.unrevealedEnemyT} reason=${g.reason || '-'} winner=${g.winner === null || g.winner === undefined ? 'null' : g.winner}`);
+          } else if (sub0 === 'setup') {
+            const { gid } = extractGid(rest.slice(1));
+            const r = await client.setup(DEFAULT_ARMY.slice(), gid ? { gameId: gid } : {});
+            const g = r.game || client.store.game || {};
+            const pc = client.pieceCounts(g);
+            line(`stratego setup ok=${r.ok} id=${gid || client.gameId || '-'} status=${g.status} v=${g.version} own=${pc.own} preset=DEFAULT_ARMY err=${briefErr(r)}`);
+          } else if (sub0 === 'ready') {
+            const subArgs = rest.slice(1);
+            const usePreset = subArgs.some(a => String(a).toLowerCase() === 'preset');
+            const { gid } = extractGid(subArgs.filter(a => String(a).toLowerCase() !== 'preset'));
+            const r = usePreset
+              ? await client.ready({ army: DEFAULT_ARMY.slice(), ...(gid ? { gameId: gid } : {}) })
+              : await client.ready({ ...(gid ? { gameId: gid } : {}) });
+            const g = r.game || client.store.game || {};
+            line(`stratego ready ok=${r.ok} id=${gid || client.gameId || '-'} status=${g.status || r.status || '-'} readyFlag=${Boolean(r.readyFlag)} turn=${g.turn} v=${g.version} preset=${usePreset} err=${briefErr(r)}`);
+          } else if (sub0 === 'auto' || sub0 === 'u') {
+            const { gid } = extractGid(rest.slice(1));
+            const r = await client.autoSetupAndReady(DEFAULT_ARMY.slice(), gid ? { gameId: gid } : {});
+            const g = r.game || client.store.game || {};
+            line(`stratego auto ok=${r.ok} stage=${r.stage || '-'} status=${g.status || r.status || '-'} readyFlag=${Boolean(r.readyFlag)} waitingForOpponent=${Boolean(r.waitingForOpponent)} turn=${g.turn} v=${g.version}`);
+          } else if (sub0 === 'move') {
+            const { gid, restToks } = extractGid(rest.slice(1));
+            if (!restToks.length) { line('Usage: stratego move <e2e4 | from to indices | first> [id]'); promptIfTty(); return; }
+            const specStr = restToks.join(' ');
+            const p = parseMoveInput(specStr);
+            if (!p.ok) {
+              line(`stratego move ok=false err=${clean(p.error || 'invalid_move_notation')} input=${clean(specStr)} postsSent=0`);
+              promptIfTty();
+              return;
+            }
+            const r = p.first
+              ? await client.move('first', gid ? { gameId: gid } : {})
+              : await client.move(p.from, p.to, gid ? { gameId: gid } : {});
+            const g = r.game || client.store.game || {};
+            const fromTxt = p.first ? 'first' : (coordNameSafe(p.from) + '(' + p.from + ')');
+            const toTxt = p.first ? '-' : (coordNameSafe(p.to) + '(' + p.to + ')');
+            line(`stratego move ok=${r.ok} from=${fromTxt} to=${toTxt} ply=${g.ply} turn=${g.turn} status=${g.status || '-'} v=${g.version} legal=${Array.isArray(g.legal) ? g.legal.length : 0} err=${briefErr(r)}`);
+          } else if (sub0 === 'draw') {
+            const { gid } = extractGid(rest.slice(1));
+            const r = await client.draw(gid ? { gameId: gid } : {});
+            const g = r.game || client.store.game || {};
+            line(`stratego draw ok=${r.ok} status=${g.status || '-'} drawOffer=${g.drawOffer === null || g.drawOffer === undefined ? 'null' : g.drawOffer} reason=${g.reason || '-'} winner=${g.winner === null || g.winner === undefined ? 'null' : g.winner} v=${g.version} err=${briefErr(r)}`);
+          } else if (sub0 === 'decline') {
+            const { gid } = extractGid(rest.slice(1));
+            const r = await client.declineDraw(gid ? { gameId: gid } : {});
+            const g = r.game || client.store.game || {};
+            line(`stratego decline ok=${r.ok} status=${g.status || '-'} drawOffer=${g.drawOffer === null || g.drawOffer === undefined ? 'null' : g.drawOffer} v=${g.version} err=${briefErr(r)}`);
+          } else if (sub0 === 'join') {
+            const id = arg1 || client.gameId;
+            if (!id) { line('stratego join requires <id>'); promptIfTty(); return; }
+            const r = await client.join(id, { confirmBuyIn: 0 });
+            const g = r.game || client.store.game || {};
+            line(`stratego join ok=${r.ok} id=${id} seat=${g.seat} status=${g.status || '-'} bound=${Boolean(r.boundVerified)} err=${briefErr(r)}`);
+          } else if (sub0 === 'list') {
+            const l = await client.list({ bind: arg1 !== 'unbound' });
+            const openGames = (l.games || []).filter(g => g && g.status !== 'finished').map(g => `${g.id}:${g.status}`);
+            line(`stratego list ok=${l.ok} count=${(l.games || []).length} unfinished=${openGames.length} bound=${Boolean(l.boundVerified)} open=${openGames.join(',') || '-'}`);
+          } else if (sub0 === 'chat') {
+            const text = rest.slice(1).join(' ');
+            const gid = client.chatGameId || client.gameId;
+            if (!text) {
+              const r = await client.getChat({ gameId: gid });
+              const msgs = (r && r.messages) || [];
+              line(`stratego chat ok=${r && r.ok !== false} count=${msgs.length} canSend=${Boolean(r && r.canSend)}`);
+              for (const m of msgs.slice(-8)) line('  ' + cleanText(m && m.name ? m.name + ': ' + m.text : (m && m.text !== undefined ? m.text : JSON.stringify(m))));
+            } else {
+              const r = await client.sendChat(text, gid ? { gameId: gid } : {});
+              line(`stratego chat send ok=${Boolean(r && r.ok)} len=${text.length}/120 postsSent=${r && r.postsSent} err=${briefErr(r)}`);
+            }
+          } else if (sub0 === 'cancel' || sub0 === 'resign' || sub0 === 'cleanup') {
+            const id = arg1 || client.gameId;
+            if (!id) { line(`stratego ${sub0} requires <id>`); promptIfTty(); return; }
+            let r;
+            if (sub0 === 'cancel') r = await client.cancel({ gameId: id });
+            else if (sub0 === 'resign') r = await client.resign({ gameId: id });
+            else r = await client.cleanupGame({ gameId: id });
+            const post = await client.show(id);
+            line(`stratego ${sub0} ok=${r.ok} status=${post.game ? post.game.status : (r.status || '-')} reason=${post.game && post.game.reason || '-'} err=${briefErr(r)}`);
+          } else {
+            line('Usage: stratego (strat) create [h2h] | open <id> | show [id] | setup [id] | ready [preset] [id] | auto [id] | move <e2e4|from to indices|first> [id] | draw [id] | decline [id] | join <id> | list | chat [text] | cancel|resign|cleanup [id]');
+          }
+        } catch (e) {
+          line(`stratego ${sub0} exception=${clean(e && e.message)}`);
+        }
+        promptIfTty();
+        return;
+      }
+
+      if (cmd === 'solitaire' || cmd === 'sol') {
+        if (!backend.isStaging) {
+          line('Solitaire line commands are staging-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).');
+          promptIfTty();
+          return;
+        }
+        const { SolitaireClient, parseSolitaireMoveSpec } = require('./solitaire-core.cjs');
+        if (!backend._lineSolitaireClient) {
+          backend._lineSolitaireClient = new SolitaireClient({
+            transport: backend.transport,
+            session: backend.session,
+            reconnect: false,
+          });
+        }
+        const client = backend._lineSolitaireClient;
+        const sub0 = String(rest[0] || 'show').toLowerCase();
+        const clean = (s) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').slice(0, 200);
+        const briefErr = (r) => clean((r && (r.error || (r.raw && r.raw.error))) || '') + (r && r.local ? ' (local)' : '');
+        const isSolId = (t) => typeof t === 'string' && /^[a-f0-9]{24}$/i.test(t);
+        const extractGid = (tokens) => {
+          const arr = Array.isArray(tokens) ? tokens.slice() : [];
+          for (let i = arr.length - 1; i >= 0; i--) {
+            if (isSolId(arr[i])) { const id = arr[i]; arr.splice(i, 1); return { gid: id, restToks: arr }; }
+          }
+          return { gid: client.gameId || null, restToks: arr };
+        };
+        try {
+          if (sub0 === 'create') {
+            const args = rest.slice(1).map(a => String(a).toLowerCase());
+            let draw = 1, capacity = 1, playMode = 'simultaneous';
+            for (let i = 0; i < args.length; i++) {
+              const a = args[i];
+              if (a === 'draw1' || a === 'd1' || a === '1') draw = 1;
+              else if (a === 'draw3' || a === 'd3' || a === '3') draw = 3;
+              else if (a === 'h2h' || a === '2p' || a === 'two') capacity = 2;
+              else if (a === 'solo' || a === '1p') capacity = 1;
+              else if (a === 'capacity' && args[i + 1] !== undefined) { capacity = Number(args[++i]); }
+              else if (a === 'turn-based' || a === 'turnbased') { playMode = 'turn-based'; capacity = 2; }
+              else if (a === 'simultaneous') playMode = 'simultaneous';
+            }
+            const r = await client.createPractice({ draw, capacity, playMode, chat: false });
+            const g = r.game || {};
+            line(`solitaire create ok=${r.ok} id=${r.gameId || '-'} draw=${g.draw} capacity=${g.capacity} mode=${g.playMode || '-'} status=${r.status || '-'} seat=${r.seat} stock=${g.board ? g.board.stock : '-'} maxPasses=${g.maxPasses} bound=${Boolean(r.boundVerified)} buyIn=${r.buyIn} loginCount=${client.loginCount} err=${briefErr(r)}`);
+          } else if (sub0 === 'open') {
+            const { gid } = extractGid(rest.slice(1));
+            if (!gid) { line('solitaire open requires <id> (or prior create/open in this session)'); promptIfTty(); return; }
+            const r = await client.open(gid, { focus: true, chat: false });
+            const g = r.game || {};
+            const b = g.board || {};
+            line(`solitaire open id=${gid} ok=${r.ok} bound=${Boolean(r.bound)} verified=${Boolean(r.verified)} status=${g.status || '-'} v=${g.version} draw=${g.draw} stock=${b.stock} waste=${Array.isArray(b.waste) ? b.waste.length : '-'} pass=${b.pass}/${g.maxPasses} paid=${b.paid} legal=${Array.isArray(r.legal) ? r.legal.length : 0} seat=${g.seat} loginCount=${client.loginCount}`);
+          } else if (sub0 === 'show') {
+            const { gid } = extractGid(rest.slice(1));
+            if (!gid) { line('solitaire show id=- ok=false err=no_game_id'); promptIfTty(); return; }
+            const f = await client.show(gid, { apply: true });
+            const g = f.game || {};
+            const b = g.board || {};
+            const sc = f.score || { paid: '-', foundationsCount: '-', score: '-' };
+            line(`solitaire show id=${gid} ok=${f.ok} status=${g.status || '-'} v=${g.version} draw=${g.draw} stock=${b.stock !== undefined ? b.stock : '-'} waste=${Array.isArray(b.waste) ? b.waste.length : '-'} pass=${b.pass !== undefined ? b.pass : '-'}/${g.maxPasses} paid=${sc.paid} fnd=${sc.foundationsCount} score=${sc.score} done=${b.done !== undefined ? b.done : '-'} legal=${f.legal ? f.legal.length : 0} turn=${g.turn} turnNumber=${g.turnNumber} reason=${g.reason || '-'} loginCount=${client.loginCount}`);
+          } else if (sub0 === 'draw') {
+            const { gid } = extractGid(rest.slice(1));
+            const r = await client.draw(gid ? { gameId: gid } : {});
+            const g = r.game || {};
+            const b = g.board || {};
+            line(`solitaire draw ok=${r.ok} status=${g.status || '-'} stock=${r.stockBefore !== undefined ? r.stockBefore : '-'}->${r.stockAfter !== undefined ? r.stockAfter : (b.stock !== undefined ? b.stock : '-')} wasteShown=${r.wasteAfterShown !== undefined ? r.wasteAfterShown : '-'} pass=${r.passBefore !== undefined ? r.passBefore : '-'}->${r.passAfter !== undefined ? r.passAfter : b.pass} recycled=${Boolean(r.recycled)} rev=${b.revision} v=${g.version} local=${Boolean(r.local)} postsSent=${r.postsSent} loginCount=${client.loginCount} err=${briefErr(r)}`);
+          } else if (sub0 === 'move') {
+            const { gid, restToks } = extractGid(rest.slice(1));
+            if (!restToks.length) { line('Usage: solitaire move <waste-f1 | t3-t5 | t3.2-t5 | f1-t3 | first> [id]'); promptIfTty(); return; }
+            const specStr = restToks.join(' ');
+            const p = specStr.trim().toLowerCase() === 'first' ? { ok: true, first: true } : parseSolitaireMoveSpec(specStr);
+            if (!p.ok) {
+              line(`solitaire move ok=false err=${clean(p.error || 'invalid_move_notation')} input=${clean(specStr)} local=true postsSent=0`);
+              promptIfTty();
+              return;
+            }
+            const r = await client.move(specStr, gid ? { gameId: gid } : {});
+            const g = r.game || {};
+            line(`solitaire move ok=${r.ok} spec=${clean(specStr)} to=${r.to ? r.to.kind + ':' + r.to.pile : '-'} status=${g.status || '-'} paid=${g.board ? g.board.paid : '-'} rev=${g.board ? g.board.revision : '-'} v=${g.version} local=${Boolean(r.local)} postsSent=${r.postsSent} loginCount=${client.loginCount} err=${briefErr(r)}`);
+          } else if (sub0 === 'finish') {
+            const { gid } = extractGid(rest.slice(1));
+            const r = await client.finish(gid ? { gameId: gid } : {});
+            const g = r.game || {};
+            line(`solitaire finish ok=${r.ok} status=${g.status || r.status || '-'} done=${r.done !== undefined ? r.done : (g.board ? g.board.done : '-')} reason=${g.reason || '-'} v=${g.version} local=${Boolean(r.local)} postsSent=${r.postsSent} loginCount=${client.loginCount} err=${briefErr(r)}`);
+          } else if (sub0 === 'pass' || sub0 === 'endturn' || sub0 === 'end-turn') {
+            const { gid } = extractGid(rest.slice(1));
+            const r = sub0 === 'pass' ? await client.pass(gid ? { gameId: gid } : {}) : await client.endTurn(gid ? { gameId: gid } : {});
+            const g = r.game || {};
+            line(`solitaire pass ok=${r.ok} turn=${g.turn} turnNumber=${g.turnNumber} status=${g.status || '-'} local=${Boolean(r.local)} postsSent=${r.postsSent} err=${briefErr(r)}`);
+          } else if (sub0 === 'join') {
+            const { gid } = extractGid(rest.slice(1));
+            if (!gid) { line('solitaire join requires <id>'); promptIfTty(); return; }
+            const r = await client.join(gid, { confirmBuyIn: 0, chat: false });
+            const g = r.game || {};
+            line(`solitaire join ok=${r.ok} id=${gid} seat=${g.seat} status=${g.status || '-'} bound=${Boolean(r.boundVerified)} err=${briefErr(r)}`);
+          } else if (sub0 === 'list') {
+            const l = await client.list({ bind: rest[1] !== 'unbound' });
+            const openGames = (l.games || []).filter(g => g && g.status !== 'finished').map(g => `${g.id}:${g.status}:${g.seat}`);
+            line(`solitaire list ok=${l.ok} count=${(l.games || []).length} unfinished=${openGames.length} bound=${Boolean(l.boundVerified)} open=${openGames.join(',') || '-'}`);
+          } else if (sub0 === 'chat') {
+            const text = rest.slice(1).join(' ');
+            const gid = client.gameId;
+            if (!text) {
+              const r = await client.getChat({ gameId: gid });
+              line(`solitaire chat ok=${r && r.ok !== false} count=${((r && r.messages) || []).length} canSend=${Boolean(r && r.canSend)}`);
+            } else {
+              const r = await client.sendChat(text, gid ? { gameId: gid } : {});
+              line(`solitaire chat send ok=${Boolean(r && r.ok)} len=${text.length}/120 postsSent=${r && r.postsSent} err=${briefErr(r)}`);
+            }
+          } else if (sub0 === 'cancel' || sub0 === 'resign' || sub0 === 'cleanup') {
+            const { gid } = extractGid(rest.slice(1));
+            if (!gid) { line(`solitaire ${sub0} requires <id>`); promptIfTty(); return; }
+            let r;
+            if (sub0 === 'cancel') r = await client.cancel({ gameId: gid });
+            else if (sub0 === 'resign') r = await client.resign({ gameId: gid });
+            else r = await client.cleanupGame({ gameId: gid });
+            const f = await client.fetchAuthoritativeGame(gid);
+            line(`solitaire ${sub0} ok=${r.ok} status=${f.game ? f.game.status : (r.status || '-')} reason=${f.game && f.game.reason || '-'} local=${Boolean(r.local)} err=${briefErr(r)}`);
+          } else {
+            line('Usage: solitaire (sol) create <draw1|draw3|1|3> [capacity 2] | open [id] | show [id] | draw [id] | move <waste-f1|t3-t5|first> [id] | finish [id] | pass | join <id> | list | chat [text] | cancel|resign|cleanup [id]');
+          }
+        } catch (e) {
+          line(`solitaire ${sub0} exception=${clean(e && e.message)}`);
+        }
+        promptIfTty();
+        return;
+      }
+
+      if (cmd === 'multi' || cmd === 'chess-multi' || cmd === 'cm') {
+        if (!backend.isStaging) {
+          line('Chess-Multi line commands are staging-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).');
+          promptIfTty();
+          return;
+        }
+        const { ChessMultiClient } = require('./chess-multi-core.cjs');
+        if (!backend._lineChessMultiClient) {
+          backend._lineChessMultiClient = new ChessMultiClient({
+            transport: backend.transport,
+            session: backend.session,
+            reconnect: false,
+          });
+        }
+        const client = backend._lineChessMultiClient;
+        const sub0 = String(rest[0] || 'show').toLowerCase();
+        const clean = (s) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').slice(0, 200);
+        const briefErr = (r) => clean((r && (r.error || (r.raw && r.raw.error))) || '') + (r && r.local ? ' (local)' : '');
+        const isGameId = (t) => typeof t === 'string' && /^[a-f0-9]{24}$/i.test(t);
+        const extractGid = (tokens) => {
+          const arr = Array.isArray(tokens) ? tokens.slice() : [];
+          for (let i = arr.length - 1; i >= 0; i--) {
+            if (isGameId(arr[i])) { const id = arr[i]; arr.splice(i, 1); return { gid: id, restToks: arr }; }
+          }
+          return { gid: client.gameId || null, restToks: arr };
+        };
+        const summarize = (g) => {
+          const st = (g && g.state) || {};
+          const colors = Array.isArray(st.colors) ? st.colors : [];
+          const elim = Array.isArray(st.eliminated) ? st.eliminated.map(e => (e && typeof e === 'object') ? e.color : e) : [];
+          return {
+            status: (g && g.status) || '-',
+            v: (g && g.version) ?? '-',
+            seat: g && g.seat !== undefined && g.seat !== null ? g.seat : '-',
+            turn: st.turn !== undefined ? st.turn : '-',
+            playerCount: colors.length || (Array.isArray(g && g.players) ? g.players.length : '-'),
+            players: Array.isArray(g && g.players) ? g.players.length : '-',
+            elim: elim.join(',') || '-',
+          };
+        };
+        try {
+          if (sub0 === 'create') {
+            const args = rest.slice(1);
+            let playerCount = 3;
+            if (args[0] !== undefined && args[0] !== '') {
+              const m = /^(\d)(?:p)?$/i.exec(String(args[0]));
+              if (!m || (Number(m[1]) !== 3 && Number(m[1]) !== 4)) {
+                line(`multi create ok=false err=invalid_player_count arg=${clean(args[0])} postsSent=0 loginCount=${client.loginCount}`);
+                promptIfTty();
+                return;
+              }
+              playerCount = Number(m[1]);
+            }
+            let bots = playerCount - 1;
+            if (args[1] !== undefined && args[1] !== '') {
+              const bRaw = String(args[1]).trim().toLowerCase();
+              if (bRaw === 'h2h') bots = 0;
+              else {
+                const bm = /^(?:bots)?(\d+)$/.exec(bRaw);
+                bots = bm ? Number(bm[1]) : NaN;
+              }
+            }
+            if (!Number.isInteger(bots) || bots < 0 || bots >= playerCount) {
+              line(`multi create ok=false err=invalid_bots playerCount=${playerCount} bots=${clean(args[1])} postsSent=0 loginCount=${client.loginCount}`);
+              promptIfTty();
+              return;
+            }
+            const r = await client.createPractice({ playerCount, bots, freePlay: true, confirmBuyIn: 0 });
+            const g = r.game || {};
+            const s = summarize(g);
+            line(`multi create ok=${r.ok} id=${r.gameId || '-'} playerCount=${playerCount} bots=${bots} status=${s.status} v=${s.v} seat=${s.seat} turn=${s.turn} players=${s.players} bound=${Boolean(r.boundVerified)} freePlay=${g.freePlay} buyIn=${g.buyIn} loginCount=${client.loginCount} err=${briefErr(r)}`);
+          } else if (sub0 === 'open') {
+            const { gid } = extractGid(rest.slice(1));
+            if (!gid) { line('multi open requires <id> (or prior create/open in this session)'); promptIfTty(); return; }
+            const r = await client.open(gid, { focus: true, chat: false });
+            const s = summarize(r.game);
+            line(`multi open id=${gid} ok=${r.ok} bound=${Boolean(r.bound)} verified=${Boolean(r.verified)} status=${s.status} v=${s.v} seat=${s.seat} turn=${s.turn} playerCount=${s.playerCount} players=${s.players} legal=${Array.isArray(r.legal) ? r.legal.length : 0} loginCount=${client.loginCount} err=${briefErr(r)}`);
+          } else if (sub0 === 'show') {
+            const { gid } = extractGid(rest.slice(1));
+            if (!gid) { line('multi show id=- ok=false err=no_game_id'); promptIfTty(); return; }
+            const f = await client.show(gid, { apply: true });
+            const g = f.game || {};
+            const s = summarize(g);
+            line(`multi show id=${gid} ok=${f.ok} status=${s.status} v=${s.v} seat=${s.seat} turn=${s.turn} playerCount=${s.playerCount} players=${s.players} elim=${s.elim} legal=${Array.isArray(f.legal) ? f.legal.length : 0} freePlay=${g.freePlay} buyIn=${g.buyIn} loginCount=${client.loginCount}`);
+          } else if (sub0 === 'move') {
+            const { gid, restToks } = extractGid(rest.slice(1));
+            if (!restToks.length) { line('Usage: multi move <e2e4|e2e4q|first> [id]'); promptIfTty(); return; }
+            let specStr;
+            if (restToks.length >= 3 && /^[qrbn]$/i.test(restToks[restToks.length - 1]) && /^[a-n]/i.test(restToks[restToks.length - 3])) {
+              specStr = restToks.slice(0, -2).join(' ') + restToks[restToks.length - 2] + restToks[restToks.length - 1];
+
+              specStr = String(restToks[0]) + String(restToks[1]) + String(restToks[2]);
+            } else if (restToks.length === 2) {
+              specStr = String(restToks[0]) + String(restToks[1]);
+            } else {
+              specStr = restToks.join(' ');
+            }
+            const r = await client.move(specStr, gid ? { gameId: gid } : {});
+            const g = r.game || {};
+            const s = summarize(g);
+            line(`multi move ok=${r.ok} move=${clean(specStr)} status=${s.status} v=${s.v} turn=${s.turn} legal=${client.legalNow(g).length} local=${Boolean(r.local)} postsSent=${r.postsSent !== undefined ? r.postsSent : '-'} loginCount=${client.loginCount} err=${briefErr(r)}`);
+          } else if (sub0 === 'resign') {
+            const { gid } = extractGid(rest.slice(1));
+            if (!gid) { line('multi resign requires <id> (or prior create/open in this session)'); promptIfTty(); return; }
+            const r = await client.resign({ gameId: gid });
+            const f = await client.fetchAuthoritativeGame(gid);
+            const g = f.game || r.game || {};
+            const s = summarize(g);
+            line(`multi resign ok=${r.ok} id=${gid} status=${s.status} elim=${s.elim} v=${s.v} local=${Boolean(r.local)} postsSent=${r.postsSent !== undefined ? r.postsSent : '-'} loginCount=${client.loginCount} err=${briefErr(r)}`);
+          } else if (sub0 === 'cancel') {
+            const { gid } = extractGid(rest.slice(1));
+            if (!gid) { line('multi cancel requires <id> (or prior create/open in this session)'); promptIfTty(); return; }
+            const r = await client.cancel({ gameId: gid });
+            const f = await client.fetchAuthoritativeGame(gid);
+            const s = summarize(f.game || r.game || {});
+            line(`multi cancel ok=${r.ok} id=${gid} status=${s.status} local=${Boolean(r.local)} err=${briefErr(r)} loginCount=${client.loginCount}`);
+          } else if (sub0 === 'join') {
+            const { gid } = extractGid(rest.slice(1));
+            if (!gid) { line('multi join requires <id>'); promptIfTty(); return; }
+            const r = await client.join(gid, { confirmBuyIn: 0 });
+            const s = summarize(r.game || {});
+            line(`multi join ok=${r.ok} id=${gid} seat=${s.seat} status=${s.status} bound=${Boolean(r.boundVerified)} loginCount=${client.loginCount} err=${briefErr(r)}`);
+          } else if (sub0 === 'list') {
+            const l = await client.list({ bind: false });
+            const openGames = (l.games || []).filter(g => g && g.status !== 'finished').map(g => `${g.id}:${g.status}`);
+            line(`multi list ok=${l.ok} count=${(l.games || []).length} open=${openGames.length} ids=${openGames.map(x => x.split(':')[0]).join(',') || '-'} loginCount=${client.loginCount}`);
+          } else if (sub0 === 'chat') {
+            const text = rest.slice(1).join(' ');
+            if (!text) {
+              const r = await client.getChat({ gameId: client.gameId });
+              line(`multi chat ok=${Boolean(r && r.ok)} count=${((r && r.messages) || []).length} canSend=${Boolean(r && r.canSend)} loginCount=${client.loginCount}`);
+            } else {
+              const r = await client.sendChat(text, { gameId: client.gameId });
+              line(`multi chat send ok=${Boolean(r && r.ok)} len=${text.length}/120 loginCount=${client.loginCount} err=${briefErr(r)}`);
+            }
+          } else {
+            line('Usage: multi (chess-multi) create [3|4] [botsN] | open [id] | show [id] | move <e2e4> | resign [id] (also cancel/join/list/chat)');
+          }
+        } catch (e) {
+          line(`multi ${sub0} exception=${clean(e && e.message)}`);
+        }
+        promptIfTty();
+        return;
+      }
+
+      if (cmd === 'blackjack' || cmd === 'bj') {
+        if (!backend.isStaging) {
+          line('Blackjack line commands are staging-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).');
+          promptIfTty();
+          return;
+        }
+        const { BlackjackClient, cardLabel } = require('./blackjack-core.cjs');
+        if (!backend._lineBlackjackClient) {
+          backend._lineBlackjackClient = new BlackjackClient({ transport: backend.transport, session: backend.session, reconnect: false });
+        }
+        const client = backend._lineBlackjackClient;
+        const sub0 = String(rest[0] || '').toLowerCase();
+        const clean = (s) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').slice(0, 120);
+        const briefErr = (r) => clean((r && (r.error || r.message)) || '') + (r && r.local ? ' (local)' : '');
+        const opOpts = (toksArr) => { const cand = toksArr.find(t => /^[a-f0-9]{24}$/i.test(t)); return cand ? { gameId: cand } : {}; };
+        const myInfo = (g) => {
+          const idx = g ? client.mySeatIndex(g) : -1;
+          const s = idx >= 0 && Array.isArray(g.seats) ? g.seats[idx] : null;
+          const hands = s && Array.isArray(s.hands) ? s.hands.map((h, i) => 'hand' + (i + 1) + ':b' + h.bet + ':t' + (require('./blackjack-core.cjs').handTotal(h.cards)) + (h.result ? ':' + h.result + '/' + h.returned : '')).join(',') : '';
+          return { idx, s, hands: hands || '-' };
+        };
+        const reportOp = (label, r) => {
+          const g = (r && r.game) || client.store.game || {};
+          const mi = myInfo(g);
+          const dTxt = Array.isArray(g.dealer) ? g.dealer.map(c => c === null ? '??' : (cardLabel(c, { ascii: true }) || '??')).join(',') : '';
+          line('blackjack ' + label + ' ok=' + Boolean(r && r.ok) + ' id=' + (g.id || client.gameId || '-') + ' phase=' + (g.phase || '-') + ' v=' + (g.version ?? '-') + ' mySeat=' + mi.idx + ' rack=' + (mi.s && mi.s.session ? mi.s.session.rack : '-') + ' seatBet=' + (mi.s ? Number(mi.s.bet || 0) : '-') + ' hands=' + mi.hands + ' dealer=' + (dTxt || '-') + ' myTurn=' + Boolean(client.isMyTurn(g)) + ' local=' + Boolean(r && r.local) + ' postsSent=' + (r && r.postsSent !== undefined ? r.postsSent : '-') + ' loginCount=' + client.loginCount + ' err=' + briefErr(r));
+        };
+        try {
+          if (!client.me) await client.list({ bind: false, ensurePush: false }).catch(() => {});
+          if (sub0 === 'create') {
+            const name = rest.slice(1).join(' ') || ('BJ line ' + Date.now().toString(36));
+            const r = await client.create({ name });
+            reportOp('create', r);
+            line('  name=' + clean(name));
+          } else if (sub0 === 'open') {
+            const gid = rest[1] || client.gameId;
+            if (!gid) line('blackjack open requires <id> (or prior create/open in this session)');
+            else { const r = await client.open(gid, { focus: true }); reportOp('open', r); }
+          } else if (sub0 === 'tables' || sub0 === 'list') {
+            const l = await client.list({ bind: false });
+            line('blackjack tables ok=' + Boolean(l && l.ok) + ' count=' + ((l && l.tables) || []).length + ' loginCount=' + client.loginCount + ' err=' + briefErr(l));
+            for (const t of ((l && l.tables) || []).slice(0, 30)) line('  bjtable id=' + t.id + ' name=' + clean(t.name) + ' phase=' + t.phase + ' count=' + t.count + ' bots=' + t.bots + ' mine=' + Boolean(t.mine) + ' canClose=' + Boolean(t.canClose));
+          } else if (sub0 === 'join') {
+            if (rest[1] === undefined) line('Usage: blackjack join <seat 0..5> (postsSent=0)');
+            else reportOp('join', await client.join({ seat: Number(rest[1]), ...opOpts(rest.slice(2)) }));
+          } else if (sub0 === 'buyin') reportOp('buyin', await client.buyin(Number(rest[1]), opOpts(rest.slice(2))));
+          else if (sub0 === 'bet') reportOp('bet', await client.bet(Number(rest[1]), opOpts(rest.slice(2))));
+          else if (sub0 === 'deal') reportOp('deal', await client.deal(opOpts(rest.slice(1))));
+          else if (sub0 === 'hit') reportOp('hit', await client.hit(opOpts(rest.slice(1))));
+          else if (sub0 === 'stand') reportOp('stand', await client.stand(opOpts(rest.slice(1))));
+          else if (sub0 === 'double') reportOp('double', await client.double(opOpts(rest.slice(1))));
+          else if (sub0 === 'split') reportOp('split', await client.split(opOpts(rest.slice(1))));
+          else if (sub0 === 'chat') reportOp('chat', await client.chat(rest.slice(1).join(' '), opOpts([])));
+          else if (sub0 === 'leave') reportOp('leave', await client.leave(opOpts(rest.slice(1))));
+          else if (sub0 === 'close') reportOp('close', await client.closeTable(opOpts(rest.slice(1))));
+          else line('Usage: blackjack (bj) create [name] | open [id] | tables | join <seat> | buyin <n> | bet <n> | deal | hit | stand | double | split | chat <text> | leave | close');
+        } catch (e) {
+          line('blackjack ' + sub0 + ' exception=' + clean(e && e.message));
+        }
+        promptIfTty();
+        return;
+      }
+
       let kind = null, sub = null, args = [];
       if (cmd === 'backgammon' || cmd === 'bg') {
         kind = 'backgammon';
@@ -1186,7 +2606,71 @@ async function runLineMode(opts = {}) {
         const bgCubeOffExplicit = !bgCubeOn && (argLow.includes('off') || argLow.includes('cube-off') || argLow.includes('--no-cube') || argLow.includes('--cube-off'));
         const bgBotFlag = argLow.includes('bot');
         let r;
-        if (kind === 'backgammon') {
+        let createExtra = '';
+        const bgVariant = argLow[0] || '';
+        if (kind === 'backgammon' && ['practice', 'fixed', 'traditional', 'casino'].includes(bgVariant)) {
+          const cubeOffArg = argLow.includes('cube-off') || argLow.includes('--no-cube') || argLow.includes('off');
+          const cubeOnArg = argLow.includes('cube') || argLow.includes('--cube');
+          if (bgVariant === 'practice') {
+            if (cubeOnArg) {
+              r = await h.createPractice({ bot: bgBotFlag, cubeRules: defaultPracticePlayableCubeRules(), cubeStake: 100, connectPush: false, waitForPushMs: 0 });
+              createExtra = `variant=practice cube=on buyIn=0 freePlay=true`;
+            } else {
+              r = await h.createPracticeVsBot({ connectPush: false, waitForPushMs: 0 });
+              createExtra = `variant=practice default=cube-off buyIn=0 freePlay=true`;
+            }
+          } else if (bgVariant === 'fixed') {
+            const buyIn = args[1] !== undefined ? Number(args[1]) : 1;
+            if (!Number.isSafeInteger(buyIn) || buyIn < 1 || buyIn > 100000) {
+              line('Usage: bg create fixed <buyIn 1..100000> [cube-off] (buyIn must be integer 1..100000; 0 POSTs sent)');
+              await h.close('invalid_fixed_buyin');
+              lineState.handles[kind] = null;
+              promptIfTty();
+              return;
+            }
+            const cubeRules = cubeOffArg ? null : defaultPracticePlayableCubeRules();
+            r = await h.create({ mode: 'fixed', buyIn, confirmBuyIn: buyIn, freePlay: false, bot: false, cubeRules, connectPush: false, waitForPushMs: 0 });
+            createExtra = `variant=fixed buyIn=${buyIn} confirmBuyIn=${buyIn} cube=${cubeRules ? 'on(first:opening)' : 'off'}`;
+          } else if (bgVariant === 'traditional') {
+            const buyIn = args[1] !== undefined ? Number(args[1]) : 1;
+            if (!Number.isSafeInteger(buyIn) || buyIn < 1 || buyIn > 100000) {
+              line('Usage: bg create traditional <buyIn 1..100000> [cube-off] (reserve confirm = 3*buyIn; 0 POSTs sent)');
+              await h.close('invalid_traditional_buyin');
+              lineState.handles[kind] = null;
+              promptIfTty();
+              return;
+            }
+            const confirmBuyIn = buyIn * 3;
+            const cubeRules = cubeOffArg ? null : defaultPracticePlayableCubeRules();
+            r = await h.create({ mode: 'traditional', buyIn, confirmBuyIn, freePlay: false, bot: false, cubeRules, connectPush: false, waitForPushMs: 0 });
+            createExtra = `variant=traditional buyInBase=${buyIn} reserveConfirm=${confirmBuyIn} confirmBuyIn=${confirmBuyIn} cube=${cubeRules ? 'on(first:opening)' : 'off'}`;
+          } else if (bgVariant === 'casino') {
+            let checkerValues = [10, 10, 10, 10];
+            if (args[1] !== undefined) {
+              const partsV = String(args[1]).split(',').map(Number);
+              if (partsV.length !== 4 || partsV.some(v => !Number.isSafeInteger(v) || v < 1 || v > 1000000)) {
+                line('Usage: bg create casino [v1,v2,v3,v4 (1..1000000 each)] [buyIn] [cube-off] (0 POSTs sent)');
+                await h.close('invalid_casino_checkers');
+                lineState.handles[kind] = null;
+                promptIfTty();
+                return;
+              }
+              checkerValues = partsV;
+            }
+            const fund = [2, 5, 3, 5].reduce((s, m, i) => s + m * checkerValues[i], 0);
+            const buyIn = args[2] !== undefined ? Number(args[2]) : fund;
+            if (!Number.isSafeInteger(buyIn) || buyIn < 1 || buyIn > 1000000) {
+              line('Usage: bg create casino [v1,v2,v3,v4] [buyIn 1..1000000] (invalid buyIn; 0 POSTs sent)');
+              await h.close('invalid_casino_buyin');
+              lineState.handles[kind] = null;
+              promptIfTty();
+              return;
+            }
+            const cubeRules = cubeOffArg ? null : { ...defaultPracticePlayableCubeRules(), first: 'either' };
+            r = await h.create({ mode: 'casino', buyIn, confirmBuyIn: fund, freePlay: false, bot: false, checkerValues, cubeRules, connectPush: false, waitForPushMs: 0 });
+            createExtra = `variant=casino checkerValues=${JSON.stringify(checkerValues)} buyIn=${buyIn} confirmBuyIn=${fund} cube=${cubeRules ? 'first:either' : 'off'}`;
+          }
+        } else if (kind === 'backgammon') {
           if (bgCubeOn) {
 
             r = await h.createPractice({ bot: bgBotFlag, cubeRules: defaultPracticePlayableCubeRules(), cubeStake: 100, connectPush: false, waitForPushMs: 0 });
@@ -1206,7 +2690,8 @@ async function runLineMode(opts = {}) {
           const g = r.game || h.store.game;
           if (kind === 'backgammon') {
             const crTxt = g && g.cubeRules && typeof g.cubeRules === 'object' ? JSON.stringify(g.cubeRules) : 'off';
-            line(`Backgammon created: ok=true id=${gid} status=${g && g.status} version=${g && g.version} buyIn=${g && g.buyIn} seat=${g && g.seat} loginCount=${backend.loginCount} cubeRules=${crTxt}`);
+            line(`Backgammon created: ok=true id=${gid} status=${g && g.status} version=${g && g.version} mode=${(g && g.mode) || '-'} buyIn=${g && g.buyIn} seat=${g && g.seat} loginCount=${backend.loginCount} cubeRules=${crTxt}`);
+            if (createExtra) line('Backgammon create terms: ' + createExtra);
             await printBgState(g);
           } else {
             line(`Chess created: ok=true id=${gid} status=${g && g.status} color=${g && g.color} turn=${g && g.turn} version=${g && g.version} buyIn=${g && (g.buyIn || 0)} loginCount=${backend.loginCount}`);

@@ -150,8 +150,8 @@ function makeClientWithFakes({ t, push, flags, ...clientOpts }) {
 }
 
 test('BackgammonClient: staging-only guard, pure import/construct, idempotent createPracticeVsBot buyIn 0 + post-create verified bind', async () => {
-  assert.throws(() => new BackgammonClient({ baseUrl: 'https://369tables.app', cookieFile: '/tmp/opencode/never-x.json' }), /staging-only/);
-  assert.throws(() => new BackgammonClient({ baseUrl: 'http://127.0.0.1:3702', cookieFile: '/tmp/opencode/never-x.json' }), /staging-only/);
+  assert.throws(() => new BackgammonClient({ baseUrl: 'https://369tables.app', cookieFile: '/tmp/tty-test/never-x.json' }), /staging-only/);
+  assert.throws(() => new BackgammonClient({ baseUrl: 'http://127.0.0.1:3702', cookieFile: '/tmp/tty-test/never-x.json' }), /staging-only/);
   assert.match(makeRequestId(), /^[a-zA-Z0-9_-]{16,100}$/);
 
   const byReq = new Map();

@@ -467,7 +467,7 @@ test('8B cubePreview/cubeDecision/deadline/cubeEvent/cubeAccount/result.net pars
 });
 
 test('8B makeRestGameHandle double quote guard, refresh-on-409, and join confirmCube echo (offline fake transport)', async () => {
-  const tmp = fs.mkdtempSync('/tmp/opencode/tty8b-rest-');
+  const tmp = fs.mkdtempSync('/tmp/tty-test/tty8b-rest-');
   const backend = createBackend({ server: 'https://offline-rest-unit.invalid', configDir: tmp, cookieFile: path.join(tmp, 'cookies.json') });
   const rulesObj = defaultPracticeCubeRules();
   let game = cubeGame('r1', 0, { version: 4, status: 'waiting', seat: -1, cubeRules: rulesObj, cubePreview: undefined });

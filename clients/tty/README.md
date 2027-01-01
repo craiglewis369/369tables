@@ -2,10 +2,12 @@
 
 A zero-dependency terminal client for
 [369 Tables](https://369tables.app). Full-screen TUI plus a line
-mode, with lobby, Backgammon (including the doubling cube), Chess,
-players list, and direct messages.
+mode, with lobby, players list, direct messages, bank, and games:
+Backgammon (including the doubling cube), Chess, Chess-Multi,
+Aggravation, Rolling Jokers, Dominoes, Solitaire, Blackjack, and
+Stratego.
 
-This is a functioning prototype (v0.1.0).
+This is a functioning prototype (v0.1.0) for public testing.
 
 ## Requirements
 
@@ -36,17 +38,23 @@ node tty.cjs --config-dir ~/.config/369tables-tty
 
 Non-loopback servers must be HTTPS. A local development server can
 be used over loopback HTTP, e.g. `--server http://127.0.0.1:3701`.
+Some newer games may only be enabled against a local development
+server while they are being finished; the client refuses those
+actions cleanly instead of sending them.
 
 ## Keys
 
 - `?` or `F1` — help
 - `p` — players
 - `d` or `m` — direct messages
-- `b` — Backgammon practice (cube off); `B` — cube practice
+- `b` — Backgammon practice (cube off); `B` — bank
+- `f`/`F` — fixed-cube Backgammon create / buy-in tables
 - On cube tables: `d` opens the double preview, `y`/Enter sends
   the exact quote, `n`/Esc cancels; `a`/`x` accept/decline when
   a cube decision is yours to answer
-- `c` — Chess
+- `c` — Chess; `M` — Chess-Multi
+- `g` — Aggravation; `j` — Rolling Jokers; `D` — Dominoes
+- `o` — Solitaire; `x` — Blackjack; `s` — Stratego
 - `t` — theme
 - `F2` — log out (revokes the session)
 - `F3` or `Ctrl+C` — quit, keeping the session for next run
@@ -64,6 +72,8 @@ Accounts are capped at 8 sessions; use `F2` to revoke one.
 - Multi-line direct messages currently display flattened to one
   truncated line in the DM thread view. Delivery works; rendering
   of line breaks in received DMs does not yet.
+- Bowling, Pool, Craps, Poker, and Puzzles are not in the TTY
+  client yet.
 
 ## Tests
 

@@ -238,9 +238,33 @@ function renderLobby(state = {}, opts = {}) {
   }
 
   const status = cleanText(state.loading ? (state.statusLine || 'Refreshing lobby...') : (state.statusLine || (state.lastError || 'Ready.')));
+  if (state.joinConfirm) {
+    const jc = state.joinConfirm;
+    const box = [
+      truncateVisible(`Table: ${cleanText(jc.title || 'Backgammon')} (${jc.id}) mode=${jc.mode || '?'}`, cols - 4),
+      truncateVisible(`Buy-in / join amount: ${jc.buyIn} | Your balance before: ${jc.balance === null || jc.balance === undefined ? '?' : jc.balance} | after: ${jc.balanceAfter === null || jc.balanceAfter === undefined ? '?' : jc.balanceAfter}`, cols - 4),
+      jc.cubeRules ? truncateVisible(`confirmCube echo: ${JSON.stringify(jc.cubeRules).slice(0, cols - 22)}`, cols - 4) : 'Cube: off',
+      jc.loading ? 'Checking table & balance...' : (jc.joining ? 'Joining (POST /join)...' : '[y] Confirm join   [n / Esc] Cancel (no join POST)'),
+    ];
+    if (jc.error) box.splice(3, 0, truncateVisible(`Error: ${cleanText(jc.error)}`, cols - 4));
+    const bh = Math.min(rows - 4, box.length + 2);
+    const bStart = Math.max(3, Math.floor((rows - bh) / 2));
+    const bordered = borderBox(box, cols, bh, { title: 'Confirm buy-in table join', ascii, p });
+    for (let i = 0; i < bordered.length && bStart + i < lines.length; i++) {
+      lines[bStart + i] = bordered[i];
+    }
+  }
+  if (state.createInput) {
+    const box = borderBox([
+      `Fixed buy-in amount (1..100000): ${state.createInput.value || ''}_`,
+      'Enter: create fixed buy-in cube game (confirmBuyIn = buyIn) · Esc: cancel',
+    ], cols, 4, { title: 'Create fixed buy-in cube game', ascii, p });
+    lines[5] = box[0]; lines[6] = box[1]; lines[7] = box[2]; lines[8] = box[3];
+  }
+
   lines.push(truncateVisible(`Status: ${status}`, cols));
-  lines.push(truncateVisible('j/k/arrows:move  Enter:open  Tab/->:pane  r:refresh  p:Players  d:DMs  ?:help', cols));
-  lines.push(truncateVisible('b:new BG (cube off)  B:new cube BG  c:new Chess  t:theme  q:quit  F2:logout', cols));
+  lines.push(truncateVisible('arrows Enter r:ref b:BG c:Chess o:Solitaire M:ChessM D:Dominoes x:BJ ?:help', cols));
+  lines.push(truncateVisible('s:Stratego g:Aggr j:RJ f:fix1 F:fix B:Bank d/m:DM p:Plr t:theme q:quit', cols));
 
   return composeScreenGrid(lines, cols, rows, (typeof ascii !== "undefined" ? ascii : o.ascii));
 }
@@ -269,6 +293,8 @@ function createLobbyScreen(ctx) {
     lastError: null,
     loading: false,
     serverUrl: backend.baseUrl,
+    joinConfirm: null,
+    createInput: null,
   };
 
   let _refreshPromise = null;
@@ -359,19 +385,59 @@ function createLobbyScreen(ctx) {
 
     if (pk === 'tables') {
       const { kind, id } = splitKeyKindId(item);
-      if (!id || (kind !== 'backgammon' && kind !== 'chess')) {
+      if (!id || (kind !== 'backgammon' && kind !== 'chess' && kind !== 'aggravation' && kind !== 'rolling-jokers' && kind !== 'dominoes' && kind !== 'stratego' && kind !== 'solitaire' && kind !== 'chess-multi' && kind !== 'blackjack')) {
         state.statusLine = `Table kind "${kind || '?'}" is not supported in TTY v0.1 (open in web).`;
         ctx.requestRender();
         return;
       }
+      if (kind === 'blackjack') { ctx.openGame('blackjack', id, { joinable: true }); return; }
       if (!item.mine) {
         const buyIn = Number(item.buyIn || 0);
-        if (buyIn > 0 || (item.freePlay === false && !item.practice)) {
-          state.statusLine = 'Chip buy-in tables are not joined from TTY v0.1 (protects your bank; use web).';
+        const isFree = Boolean(item.practice || item.freePlay || buyIn === 0);
+        if (isFree) {
+          ctx.openGame(kind, id, { joinable: true });
+          return;
+        }
+        if (kind !== 'backgammon') {
+          state.statusLine = 'Buy-in join confirm is implemented for Backgammon tables (use web for others).';
           ctx.requestRender();
           return;
         }
-        ctx.openGame(kind, id, { joinable: true });
+
+        state.joinConfirm = {
+          id, kind, title: item.title || item.kind || 'Backgammon', mode: item.mode || '',
+          buyIn, balance: state.bankBalance, balanceAfter: (state.bankBalance !== null && state.bankBalance !== undefined ? state.bankBalance - buyIn : null),
+          cubeRules: null, confirmBuyIn: buyIn, handle: null, loading: true, joining: false, error: null,
+        };
+        state.statusLine = 'Confirm buy-in join: review amount and balance before/after.';
+        ctx.requestRender();
+        try {
+          const handle = backend.openBackgammon({ connectPush: false });
+          if (state.joinConfirm) state.joinConfirm.handle = handle;
+          const loaded = await handle.load(id, { connectPush: false });
+          const g = loaded && loaded.game;
+          const bal = await fetchFreshBalance();
+          if (!state.joinConfirm || state.joinConfirm.id !== id) {
+            try { await handle.close('join_confirm_superseded'); } catch (_) {}
+            return;
+          }
+          if (g) {
+            const cb = g.freePlay ? 0 : (Number.isInteger(Number(g.buyIn)) ? Number(g.buyIn) : buyIn);
+            state.joinConfirm = {
+              ...state.joinConfirm, handle,
+              buyIn: cb, confirmBuyIn: cb, mode: g.mode || state.joinConfirm.mode,
+              cubeRules: g.cubeRules || null, balance: bal,
+              balanceAfter: bal !== null && bal !== undefined ? bal - cb : null,
+              loading: false,
+            };
+          } else {
+            state.joinConfirm.loading = false;
+            state.joinConfirm.error = 'Could not load table: ' + ((loaded && (loaded.error || loaded.message)) || 'error');
+          }
+        } catch (e) {
+          if (state.joinConfirm) { state.joinConfirm.loading = false; state.joinConfirm.error = String((e && e.message) || e); }
+        }
+        ctx.requestRender();
         return;
       }
       ctx.openGame(kind, id);
@@ -380,7 +446,7 @@ function createLobbyScreen(ctx) {
 
     if (pk === 'mygames') {
       const { kind, id } = splitKeyKindId(item);
-      if (id && (kind === 'backgammon' || kind === 'chess')) {
+      if (id && (kind === 'backgammon' || kind === 'chess' || kind === 'aggravation' || kind === 'rolling-jokers' || kind === 'dominoes' || kind === 'stratego' || kind === 'solitaire' || kind === 'chess-multi')) {
         ctx.openGame(kind, id);
       } else {
         state.statusLine = `Cannot open game key "${rowKey(item)}" in TTY (kind ${kind || '?'}).`;
@@ -473,11 +539,53 @@ function createLobbyScreen(ctx) {
     ctx.requestRender();
   }
 
+  async function fetchFreshBalance() {
+    try {
+      const res = await backend.transport.get('/api/poker/bank', { unbound: true, timeoutMs: 10000 });
+      const j = res && typeof res.json === 'function' ? res.json() : null;
+      if (res && res.status === 200 && j && j.ok && j.bank && j.bank.balance !== undefined) return Number(j.bank.balance);
+    } catch (_) {}
+    return state.bankBalance;
+  }
+
+  async function confirmJoinYes() {
+    const jc = state.joinConfirm;
+    if (!jc || jc.loading || jc.joining) return;
+    jc.joining = true;
+    jc.error = null;
+    ctx.requestRender();
+    const handle = jc.handle || backend.openBackgammon({ connectPush: false });
+    const r = await handle.join(jc.id, {
+      confirmBuyIn: jc.confirmBuyIn,
+      ...(jc.cubeRules ? { confirmCube: jc.cubeRules } : {}),
+    });
+    if (r && r.ok) {
+      state.joinConfirm = null;
+      state.statusLine = `Joined buy-in table ${jc.id} (buyIn ${jc.confirmBuyIn}).`;
+      await ctx.openGame(jc.kind, jc.id, { handle, joinable: false });
+    } else {
+      jc.joining = false;
+      jc.error = `${(r && (r.error || 'join_failed')) || 'join_failed'}${r && r.message ? ': ' + r.message : ''} (HTTP ${(r && r.status) || 0})`;
+      state.statusLine = 'Join failed: ' + jc.error;
+      const freshBal = await fetchFreshBalance();
+      if (freshBal !== null) { state.bankBalance = freshBal; jc.balance = freshBal; jc.balanceAfter = freshBal - jc.buyIn; }
+    }
+    ctx.requestRender();
+  }
+
+  function cancelJoinConfirm() {
+    const jc = state.joinConfirm;
+    state.joinConfirm = null;
+    state.statusLine = 'Join cancelled (0 join POSTs sent).';
+    if (jc && jc.handle) Promise.resolve(jc.handle.close('join_confirm_cancel')).catch(() => {});
+    ctx.requestRender();
+  }
+
   return {
     id: 'lobby',
     state,
     render: (opts = {}) => renderLobby(state, { ...ctx.renderDefaults(), ...opts }),
-    isEditing: () => false,
+    isEditing: () => Boolean(state.createInput),
     refresh,
     onEnter(params = {}) {
       if (params.focus) state.focus = params.focus;
@@ -493,8 +601,33 @@ function createLobbyScreen(ctx) {
     },
     async handleKey(ev) {
       if (ev.type === 'paste') return;
+      if (state.joinConfirm) {
+        if (ev.name === 'esc' || (ev.name === 'char' && (ev.ch === 'n' || ev.ch === 'N'))) { cancelJoinConfirm(); return; }
+        if (ev.name === 'char' && (ev.ch === 'y' || ev.ch === 'Y')) { await confirmJoinYes(); return; }
+        return;
+      }
+      if (state.createInput) {
+        if (ev.name === 'esc') { state.createInput = null; state.statusLine = 'Create cancelled.'; ctx.requestRender(); return; }
+        if (ev.name === 'backspace') { state.createInput.value = state.createInput.value.slice(0, -1); ctx.requestRender(); return; }
+        if (ev.name === 'enter') {
+          const n = Number(state.createInput.value);
+          if (!Number.isSafeInteger(n) || n < 1 || n > 100000) {
+            state.statusLine = 'Fixed buy-in must be an integer 1..100000.';
+            ctx.requestRender();
+            return;
+          }
+          state.createInput = null;
+          if (ctx.newGame) await ctx.newGame('backgammon', { mode: 'fixed', buyIn: n, cube: true });
+          return;
+        }
+        if (ev.name === 'char' && /^[0-9]$/.test(ev.ch)) {
+          if (state.createInput.value.length < 6) state.createInput.value += ev.ch;
+          ctx.requestRender();
+        }
+        return;
+      }
       if (ev.name === 'up' || (ev.name === 'char' && ev.ch === 'k')) { moveCursor(-1); return; }
-      if (ev.name === 'down' || (ev.name === 'char' && ev.ch === 'j')) { moveCursor(1); return; }
+      if (ev.name === 'down') { moveCursor(1); return; }
       if (ev.name === 'left') { moveFocus(-1); return; }
       if (ev.name === 'right' || ev.name === 'tab') { moveFocus(1); return; }
       if (ev.name === 'enter') { await openSelected(); return; }
@@ -506,9 +639,18 @@ function createLobbyScreen(ctx) {
         if (c === '?') { if (ctx.showHelp) ctx.showHelp('lobby'); return; }
         if (c === 'p') { if (ctx.openPlayers) ctx.openPlayers(); return; }
         if (c === 'd' || c === 'm') { if (ctx.openDmList) ctx.openDmList(); return; }
-        if (c === 'b') { if (ctx.newGame) ctx.newGame('backgammon'); return; }
-        if (c === 'B') { if (ctx.newGame) ctx.newGame('backgammon', { cube: true }); return; }
+        if (c === 'b') { if (ctx.newGame) ctx.newGame('backgammon', { cube: true }); return; }
+        if (c === 'B') { if (ctx.openBank) ctx.openBank(); return; }
+        if (c === 'f') { if (ctx.newGame) ctx.newGame('backgammon', { mode: 'fixed', buyIn: 1, cube: true }); return; }
+        if (c === 'F') { state.createInput = { kind: 'fixedBuyIn', value: '1' }; state.statusLine = 'Type fixed buy-in (1..100000), Enter to create.'; ctx.requestRender(); return; }
         if (c === 'c') { if (ctx.newGame) ctx.newGame('chess'); return; }
+        if (c === 'g') { if (ctx.newGame) ctx.newGame('aggravation'); return; }
+        if (c === 'j') { if (ctx.newGame) ctx.newGame('rolling-jokers'); return; }
+        if (c === 'D') { if (ctx.newGame) ctx.newGame('dominoes'); return; }
+        if (c === 's') { if (ctx.newGame) ctx.newGame('stratego'); return; }
+        if (c === 'o') { if (ctx.newGame) ctx.newGame('solitaire', { draw: 1, capacity: 1 }); return; }
+        if (c === 'M') { if (ctx.newGame) ctx.newGame('chess-multi', { playerCount: 3, bots: 2 }); return; }
+        if (c === 'x') { if (ctx.newGame) ctx.newGame('blackjack', { seat: 0, buyin: 100, bet: 2 }); return; }
         if (c === 'L') { if (ctx.requestLogout) ctx.requestLogout(); return; }
       }
     },

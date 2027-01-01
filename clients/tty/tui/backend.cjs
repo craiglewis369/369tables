@@ -8,6 +8,8 @@ const {
 } = require('../social-core.cjs');
 const { BackgammonClient, makeRequestId, cubeState, buildBackgammonCreateBody } = require('../backgammon-core.cjs');
 const { ChessClient, parseCoordinateMove, normalizeTableChatText } = require('../chess-core.cjs');
+const { ChessMultiClient, isPawnPromotion, legalFromView } = require('../chess-multi-core.cjs');
+const { BlackjackClient } = require('../blackjack-core.cjs');
 const { formatLoginError, fmtDateTime } = require('./format.cjs');
 
 const STAGING_ORIGIN = 'http://127.0.0.1:3701';
@@ -944,6 +946,411 @@ function makeStagingGameHandle(kind, backend, client) {
   return handle;
 }
 
+const CHESS_MULTI_STAGING_ONLY_MSG = 'Chess-Multi TTY handle is staging-only (http://127.0.0.1:3701); current server is ';
+const CHESS_MULTI_STAGING_ONLY_ERR = 'chess_multi_staging_only';
+
+function makeChessMultiStagingOnlyHandle(baseUrl) {
+  const msg = CHESS_MULTI_STAGING_ONLY_MSG + baseUrl + ' (0 POSTs sent).';
+  const fail = () => Promise.resolve({
+    ok: false, error: CHESS_MULTI_STAGING_ONLY_ERR, message: msg,
+    status: 0, local: true, postsSent: 0, stagingOnly: true,
+  });
+  const handle = {
+    kind: 'chess-multi',
+    ok: false,
+    error: CHESS_MULTI_STAGING_ONLY_ERR,
+    message: msg,
+    stagingOnly: true,
+    isRest: false,
+    client: null,
+    gameId: null,
+    store: { game: null, version: -1 },
+    defaultConnectPush: false,
+    onState: () => () => {},
+    on() {}, off() {}, removeListener() {},
+    isBound: () => false,
+    syncLabel: () => 'staging-only (' + baseUrl + ')',
+    legalNow: () => [],
+    legalTargets: () => [],
+    isPawnPromotion: () => false,
+    unbind: () => false,
+    unbindChat: () => {},
+    getChatSnapshot: () => ({ messages: [], canSend: false }),
+    async close() { return { ok: true, stagingOnly: true, postsSent: 0 }; },
+  };
+  for (const m of [
+    'createPracticeVsBot', 'create', 'createPractice', 'open', 'load', 'show', 'getState', 'list',
+    'move', 'moveFirst', 'join', 'resign', 'cancel', 'cleanupGame',
+    'bindChat', 'getChat', 'sendChat', 'bind',
+  ]) handle[m] = fail;
+  return handle;
+}
+
+function makeChessMultiHandle(backend, client, opts = {}) {
+  const ownsClient = opts.ownsClient !== false;
+  const listeners = new Set();
+  const notify = info => { for (const fn of listeners) { try { fn(info); } catch (_) {} } };
+  if (client && typeof client.on === 'function') {
+    client.on('state', notify);
+  }
+
+  function errWrap(err, fallbackCode, gameFallback) {
+    return {
+      ok: false,
+      error: (err && (err.code || err.error)) || fallbackCode,
+      message: String((err && err.message) || err),
+      status: (err && err.status) || 0,
+      game: gameFallback !== undefined ? gameFallback : ((client && client.store && client.store.game) || null),
+    };
+  }
+
+  const handle = {
+    kind: 'chess-multi',
+    isRest: false,
+    client,
+    ownsClient,
+    defaultConnectPush: opts.connectPush !== false,
+    get gameId() { return client.gameId; },
+    set gameId(v) { client.gameId = v; },
+    get loginCount() { return client.loginCount || 0; },
+    get chatStore() { return client.chatStore || null; },
+    store: {
+      get game() { return client.store && client.store.game; },
+      get version() { return client.store ? client.store.version : -1; },
+      get gameId() { return client.store ? client.store.gameId : client.gameId; },
+    },
+
+    onState(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    on(ev, fn) { if (client && typeof client.on === 'function') client.on(ev, fn); return handle; },
+    off(ev, fn) { if (client && typeof client.removeListener === 'function') client.removeListener(ev, fn); return handle; },
+    removeListener(ev, fn) { if (client && typeof client.removeListener === 'function') client.removeListener(ev, fn); return handle; },
+    isBound(gameId) { try { return Boolean(client.isBound(gameId)); } catch (_) { return false; } },
+    syncLabel() { try { return client.isBound() ? 'bound (push)' : 'poll/unbound'; } catch (_) { return 'poll/unbound'; } },
+
+    async _ensurePushForCreate(createOpts = {}) {
+      const wantPush = createOpts.connectPush !== undefined ? Boolean(createOpts.connectPush) : handle.defaultConnectPush !== false;
+      if (!wantPush) return;
+      try {
+        if (!client.push || !['open', 'ready'].includes(client.push.state)) {
+          await client.connectPush({ waitReady: true, timeoutMs: createOpts.pushTimeoutMs || 8000 });
+        }
+      } catch (_) {}
+    },
+
+    async createPracticeVsBot(createOpts = {}) {
+      try {
+        await handle._ensurePushForCreate(createOpts);
+        const noPush = createOpts.connectPush === false || (createOpts.connectPush === undefined && handle.defaultConnectPush === false);
+        const r = await client.createPracticeVsBot({ ...createOpts, ...(noPush ? { connectPush: false, ensurePush: false } : {}) });
+        return { ...r, game: r.game || (client.store && client.store.game) || r.createdGame || null, error: r.ok ? null : r.error };
+      } catch (e) { return errWrap(e, 'create_exception'); }
+    },
+
+    async create(createOpts = {}) {
+      try {
+        await handle._ensurePushForCreate(createOpts);
+        const r = await client.create(createOpts);
+        return { ...r, game: r.game || (client.store && client.store.game) || null, error: r.ok ? null : r.error };
+      } catch (e) { return errWrap(e, 'create_exception'); }
+    },
+
+    async createPractice(createOpts = {}) {
+      try {
+        await handle._ensurePushForCreate(createOpts);
+        const noPush = createOpts.connectPush === false || (createOpts.connectPush === undefined && handle.defaultConnectPush === false);
+        const r = await client.createPractice({ ...createOpts, ...(noPush ? { connectPush: false, ensurePush: false } : {}) });
+        return { ...r, game: r.game || (client.store && client.store.game) || null, error: r.ok ? null : r.error };
+      } catch (e) { return errWrap(e, 'create_exception'); }
+    },
+
+    async open(gameIdOrOpts = null, maybeOpts = {}) {
+      try {
+        const r = await client.open(gameIdOrOpts, maybeOpts);
+        return { ...r, game: r.game || (client.store && client.store.game) || null, error: r.ok ? null : (r.error || 'open_failed') };
+      } catch (e) { return errWrap(e, 'open_exception'); }
+    },
+
+    async load(gameId, loadOpts = {}) {
+      const gid = gameId || client.gameId;
+      const wantPush = loadOpts.connectPush !== undefined ? Boolean(loadOpts.connectPush) : handle.defaultConnectPush !== false;
+      return handle.open(gid, { ...loadOpts, connectPush: wantPush });
+    },
+
+    async show(gameIdOrOpts = null, maybeOpts = {}) {
+      try {
+        const r = await client.show(gameIdOrOpts, maybeOpts);
+        return { ...r, game: r.game || (client.store && client.store.game) || null };
+      } catch (e) { return errWrap(e, 'show_exception'); }
+    },
+
+    async getState(getOpts = {}) {
+      try {
+        const g = await client.getState(getOpts);
+        return { ok: true, game: g || (client.store && client.store.game) || null };
+      } catch (e) { return errWrap(e, 'get_state_failed'); }
+    },
+
+    async list(listOpts = {}) {
+      try { return await client.list(listOpts); } catch (e) { return errWrap(e, 'list_exception'); }
+    },
+
+    async join(gameIdOrOpts = null, maybeOpts = {}) {
+      try {
+        const r = await client.join(gameIdOrOpts, maybeOpts);
+        return { ...r, game: r.game || (client.store && client.store.game) || null, error: r.ok ? null : r.error };
+      } catch (e) { return errWrap(e, 'join_exception'); }
+    },
+
+    async move(...args) {
+      try {
+        const r = await client.move(...args);
+        return { ...r, game: r.game || (client.store && client.store.game) || null, error: r.ok ? null : r.error };
+      } catch (e) { return errWrap(e, 'move_exception'); }
+    },
+
+    async moveFirst(moveOpts = {}) {
+      try {
+        const r = await client.moveFirst(moveOpts);
+        return { ...r, game: r.game || (client.store && client.store.game) || null, error: r.ok ? null : r.error };
+      } catch (e) { return errWrap(e, 'move_exception'); }
+    },
+
+    legalNow(viewOrFrom, fromArg) {
+      if (viewOrFrom === undefined) return client.legalNow();
+      if (fromArg !== undefined) return client.legalNow(viewOrFrom, fromArg);
+      return client.legalNow(viewOrFrom);
+    },
+
+    legalTargets(from, view) {
+      return view === undefined ? client.legalTargets(from) : client.legalTargets(from, view);
+    },
+
+    isPawnPromotion(view, from, to) {
+      return isPawnPromotion(view || (client.store && client.store.game), from, to);
+    },
+
+    async resign(resignOpts = {}) {
+      try {
+        const r = await client.resign(resignOpts);
+        return { ...r, game: r.game || (client.store && client.store.game) || null, error: r.ok ? null : r.error };
+      } catch (e) { return errWrap(e, 'resign_failed'); }
+    },
+
+    async cancel(cancelOpts = {}) {
+      try {
+        const r = await client.cancel(cancelOpts);
+        return { ...r, game: r.game || (client.store && client.store.game) || null, error: r.ok ? null : r.error };
+      } catch (e) { return errWrap(e, 'cancel_failed'); }
+    },
+
+    async cleanupGame(cleanupOpts = {}) {
+      const gid = cleanupOpts.gameId || client.gameId;
+      if (!gid) return { ok: false, error: 'no_game_id', local: true, status: 0 };
+      try {
+        if (client.store && client.store.gameId !== gid) {
+          if (typeof client._resetStoreForNewGame === 'function') client._resetStoreForNewGame(gid);
+        }
+        client.gameId = gid;
+        if (client.store) client.store.gameId = gid;
+        try { await client.getState({ gameId: gid, forceUnbound: true, source: 'handle_cleanup_pre_get' }); } catch (_) {}
+        const r = await client.cleanupGame({ ...cleanupOpts, gameId: gid });
+        let finalG = (client.store && client.store.game) || r.game || null;
+        try {
+          const f = await client.fetchAuthoritativeGame(gid);
+          if (f && f.game) finalG = f.game;
+        } catch (_) {}
+        const finished = Boolean(finalG && finalG.status === 'finished');
+        return {
+          ...r,
+          ok: Boolean(r.ok && finished),
+          status: finalG ? finalG.status : r.status,
+          game: finalG,
+          gameStillActive: !finished,
+          ...(finished ? {} : { error: r.error || 'game_still_active_after_cleanup' }),
+        };
+      } catch (e) { return errWrap(e, 'cleanup_failed'); }
+    },
+
+    async bindChat(gameIdOrOpts, maybeOpts) {
+      try {
+        const isObj = gameIdOrOpts && typeof gameIdOrOpts === 'object';
+        const gid = isObj ? (gameIdOrOpts.gameId || client.gameId) : (gameIdOrOpts || client.gameId);
+        const cOpts = isObj ? gameIdOrOpts : (maybeOpts || {});
+        const r = await client.bindChat(gid, cOpts);
+        return { canSend: client.chatStore ? client.chatStore.canSend : undefined, ...r };
+      } catch (e) { return errWrap(e, 'bind_chat_failed', null); }
+    },
+
+    async getChat(chatOpts = {}) {
+      try {
+        const opts = typeof chatOpts === 'string' ? { gameId: chatOpts } : (chatOpts || {});
+        const r = await client.getChat(opts);
+        return { canSend: client.chatStore ? client.chatStore.canSend : undefined, ...r };
+      } catch (e) { return errWrap(e, 'get_chat_failed', null); }
+    },
+
+    async sendChat(text, chatOpts = {}) {
+      try {
+        const opts = typeof chatOpts === 'string' ? { gameId: chatOpts } : (chatOpts || {});
+        const r = await client.sendChat(text, opts);
+        return { canSend: client.chatStore ? client.chatStore.canSend : undefined, ...r };
+      } catch (e) { return errWrap(e, 'send_chat_failed', null); }
+    },
+
+    getChatSnapshot() {
+      const cs = client.chatStore || {};
+      return { messages: Array.isArray(cs.messages) ? cs.messages.slice() : [], canSend: Boolean(cs.canSend), bound: Boolean(cs.bound) };
+    },
+
+    bind(gameId, bindOpts) { return client.bind(gameId, bindOpts); },
+    unbind() { try { return client.unbind(); } catch (_) { return false; } },
+
+    async close(reason = 'chess_multi_handle_close') {
+      listeners.clear();
+      if (client && typeof client.removeListener === 'function') client.removeListener('state', notify);
+      try { if (typeof handle.unbind === 'function') handle.unbind(); } catch (_) {}
+      if (ownsClient) {
+        try { await client.close(reason); } catch (_) {}
+      }
+    },
+  };
+
+  return handle;
+}
+
+function isBlackjackLifecycleCloseArg(arg) {
+  return typeof arg === 'string' || Boolean(arg && typeof arg === 'object' && (arg.lifecycle === true || arg.dispose === true || arg.shutdown === true));
+}
+
+function makeBlackjackStagingOnlyHandle(baseUrl) {
+  const msg = 'Blackjack TTY handle is staging-only (http://127.0.0.1:3701); current server is ' + baseUrl + ' (0 POSTs sent).';
+  const fail = () => Promise.resolve({ ok: false, error: 'blackjack_staging_only', message: msg, status: 0, local: true, postsSent: 0, stagingOnly: true });
+  const handle = {
+    kind: 'blackjack', ok: false, error: 'blackjack_staging_only', message: msg, stagingOnly: true, isRest: false,
+    client: null, gameId: null, store: { game: null, version: -1 }, defaultConnectPush: false,
+    onState: () => () => {}, on() {}, off() {}, removeListener() {}, isBound: () => false,
+    syncLabel: () => 'staging-only (' + baseUrl + ')', unbind: () => false,
+    getChatSnapshot: () => ({ messages: [], canSend: false }),
+    async close(arg) { return isBlackjackLifecycleCloseArg(arg) || arg === undefined ? { ok: true, stagingOnly: true, postsSent: 0, closed: true } : fail(); },
+    async dispose() { return { ok: true, stagingOnly: true, postsSent: 0, closed: true }; },
+  };
+  for (const m of ['list', 'create', 'open', 'load', 'show', 'getState', 'join', 'buyin', 'bet', 'clearBet', 'clear', 'deal', 'hit', 'stand', 'double', 'split', 'chat', 'sendChat', 'getChat', 'bindChat', 'leave', 'closeTable', 'closeOp', 'cleanupGame']) handle[m] = fail;
+  handle.close = async (arg) => isBlackjackLifecycleCloseArg(arg) ? handle.dispose(arg) : fail();
+  return handle;
+}
+
+function makeBlackjackHandle(backend, client, opts = {}) {
+  const ownsClient = Boolean(opts.ownsClient);
+  const listeners = new Set();
+  const notify = info => { for (const fn of listeners) { try { fn(info); } catch (_) {} } };
+  if (client && typeof client.on === 'function') client.on('state', notify);
+  function errWrap(err, fallbackCode) {
+    return { ok: false, error: (err && (err.error || err.code)) || fallbackCode, message: String((err && (err.message || err.error)) || err), status: (err && err.status) || 0, game: (client && client.store && client.store.game) || null };
+  }
+  function wrapR(r) { return { ...r, game: (r && r.game) || (client.store && client.store.game) || null, error: r && r.ok ? null : ((r && (r.error || r.message)) || null) }; }
+  async function ensureIdentity() {
+    if (client && (client.me === null || client.me === undefined || client.admin === null || client.admin === undefined) && typeof client.list === 'function') {
+      try { await client.list({ bind: false, ensurePush: false }); } catch (_) {}
+    }
+  }
+  async function teardown(reason = 'blackjack_handle_close') {
+    for (const fn of Array.from(listeners)) void fn;
+    listeners.clear();
+    try { if (client && typeof client.removeListener === 'function') client.removeListener('state', notify); } catch (_) {}
+    try { if (client && typeof client.unbind === 'function') client.unbind(); } catch (_) {}
+    if (ownsClient && client) {
+      try { if (typeof client.dispose === 'function') await client.dispose(String(reason)); else await client.close(String(reason)); } catch (_) {}
+    }
+    return { ok: true, closed: true, postsSent: 0 };
+  }
+  const handle = {
+    kind: 'blackjack', isRest: false, client, ownsClient,
+    defaultConnectPush: opts.connectPush !== false,
+    get gameId() { return client.gameId; }, set gameId(v) { client.gameId = v; },
+    get loginCount() { return (client && client.loginCount) || 0; },
+    get chatStore() { return client.chatStore || null; },
+    store: {
+      get game() { return client.store && client.store.game; },
+      get version() { return client.store ? client.store.version : -1; },
+      get gameId() { return client.store ? client.store.gameId : client.gameId; },
+    },
+    onState(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+    on(ev, fn) { if (client && typeof client.on === 'function') client.on(ev, fn); return handle; },
+    off(ev, fn) { if (client && typeof client.removeListener === 'function') client.removeListener(ev, fn); return handle; },
+    removeListener(ev, fn) { if (client && typeof client.removeListener === 'function') client.removeListener(ev, fn); return handle; },
+    isBound(gid) { try { return Boolean(client.isBound(gid)); } catch (_) { return false; } },
+    syncLabel() { try { return client.isBound() ? 'bound (push)' : 'poll/unbound'; } catch (_) { return 'poll/unbound'; } },
+    unbind() { try { return client.unbind(); } catch (_) { return false; } },
+    bind(gid, o) { return client.bind(gid, o); },
+    mySeat: v => client.mySeat(v || handle.store.game),
+    mySeatIndex: v => client.mySeatIndex(v || handle.store.game),
+    isMyTurn: v => client.isMyTurn(v || handle.store.game),
+    turnInfo: v => client.turnInfo(v || handle.store.game),
+    bindingStatus: () => client.bindingStatus(),
+    setMe: id => client.setMe(id),
+
+    async list(o = {}) { try { return await client.list(o); } catch (e) { return errWrap(e, 'list_exception'); } },
+    async create(o = {}) {
+      try {
+        await handle._ensurePushForCreate(o);
+        const r = await client.create(o);
+        await ensureIdentity();
+        return wrapR(r);
+      } catch (e) { return errWrap(e, 'create_exception'); }
+    },
+    async open(gidOrOpts = null, maybeOpts = {}) {
+      try {
+        const r = await client.open(gidOrOpts, maybeOpts);
+        await ensureIdentity();
+        return wrapR(r);
+      } catch (e) { return errWrap(e, 'open_exception'); }
+    },
+    async load(gid, o = {}) { return handle.open(gid || client.gameId, o); },
+    async show(gidOrOpts = null, maybeOpts = {}) {
+      const o = (gidOrOpts && typeof gidOrOpts === 'object') ? gidOrOpts : { ...(maybeOpts || {}), gameId: gidOrOpts || client.gameId };
+      return handle.getState({ ...o, forceUnbound: true });
+    },
+    async getState(o = {}) {
+      try { const g = await client.getState(o); return { ok: true, game: g || (client.store && client.store.game) || null }; }
+      catch (e) { return errWrap(e, 'get_state_failed'); }
+    },
+    async join(a = {}, b) { try { return wrapR(await (b !== undefined ? client.join(a, b) : client.join(a))); } catch (e) { return errWrap(e, 'join_exception'); } },
+    async buyin(a, b) { try { return wrapR(await (b !== undefined ? client.buyin(a, b) : client.buyin(a))); } catch (e) { return errWrap(e, 'buyin_exception'); } },
+    async bet(a, b) { try { return wrapR(await (b !== undefined ? client.bet(a, b) : client.bet(a))); } catch (e) { return errWrap(e, 'bet_exception'); } },
+    async clearBet(o = {}) { try { return wrapR(await client.clearBet(o)); } catch (e) { return errWrap(e, 'clear_exception'); } },
+    async clear(o = {}) { return handle.clearBet(o); },
+    async deal(o = {}) { try { return wrapR(await client.deal(o)); } catch (e) { return errWrap(e, 'deal_exception'); } },
+    async hit(o = {}) { try { return wrapR(await client.hit(o)); } catch (e) { return errWrap(e, 'hit_exception'); } },
+    async stand(o = {}) { try { return wrapR(await client.stand(o)); } catch (e) { return errWrap(e, 'stand_exception'); } },
+    async double(o = {}) { try { return wrapR(await client.double(o)); } catch (e) { return errWrap(e, 'double_exception'); } },
+    async split(o = {}) { try { return wrapR(await client.split(o)); } catch (e) { return errWrap(e, 'split_exception'); } },
+    async chat(t, o) { try { return wrapR(await (o !== undefined ? client.chat(t, o) : client.chat(t))); } catch (e) { return errWrap(e, 'chat_exception'); } },
+    async leave(o = {}) { try { return wrapR(await client.leave(o)); } catch (e) { return errWrap(e, 'leave_exception'); } },
+    async closeTable(o = {}) { try { return wrapR(await client.closeTable(o)); } catch (e) { return errWrap(e, 'close_table_exception'); } },
+    async closeOp(o = {}) { return handle.closeTable(o); },
+    async cleanupGame(o = {}) { try { return await client.cleanupGame(o); } catch (e) { return errWrap(e, 'cleanup_exception'); } },
+    async bindChat(a, b) { try { return await client.bindChat(a, b); } catch (e) { return errWrap(e, 'bind_chat_failed'); } },
+    async getChat(o = {}) { try { return await client.getChat(o); } catch (e) { return errWrap(e, 'get_chat_failed'); } },
+    async sendChat(t, o = {}) { try { return await client.sendChat(t, o); } catch (e) { return errWrap(e, 'send_chat_failed'); } },
+    getChatSnapshot() { const cs = client.chatStore || {}; return { messages: Array.isArray(cs.messages) ? cs.messages.slice() : [], canSend: Boolean(cs.canSend) }; },
+    async _ensurePushForCreate(co = {}) {
+      const want = co.connectPush !== undefined ? Boolean(co.connectPush) : handle.defaultConnectPush !== false;
+      if (!want) return;
+      try { if (!client.push || !['open', 'ready'].includes(client.push.state)) await client.connectPush({ waitReady: true, timeoutMs: co.pushTimeoutMs || 8000 }); } catch (_) {}
+    },
+
+    async close(arg) {
+      if (!isBlackjackLifecycleCloseArg(arg)) return handle.closeTable(arg || {});
+      return teardown(arg);
+    },
+    async dispose(reason = 'blackjack_handle_dispose') { return teardown(reason); },
+  };
+  return handle;
+}
+
 function createBackend(opts = {}) {
   const serverUrl = opts.server || opts.baseUrl || 'https://369tables.app';
   const u = new URL(serverUrl);
@@ -1108,6 +1515,64 @@ function createBackend(opts = {}) {
       return h;
     },
 
+    openChessMulti({ connectPush = true } = {}) {
+      if (!isStaging) return makeChessMultiStagingOnlyHandle(origin);
+      const client = new ChessMultiClient({
+        baseUrl: STAGING_ORIGIN,
+        transport: backend.transport,
+        session: backend.session,
+        reconnect: false,
+      });
+      const h = makeChessMultiHandle(backend, client, { ownsClient: true, connectPush });
+      h.defaultConnectPush = connectPush;
+      openGames.add(h);
+      const origClose = h.close.bind(h);
+      h.close = async (reason = 'wrapper_close') => {
+        openGames.delete(h);
+        return origClose(reason);
+      };
+      return h;
+    },
+
+    getChessMulti(opts = {}) {
+      if (!backend._sharedChessMultiHandle) {
+        const h = backend.openChessMulti(opts);
+        if (!isStaging) return h;
+        backend._sharedChessMultiHandle = h;
+        const origClose = h.close.bind(h);
+        h.close = async (reason = 'shared_handle_close') => {
+          backend._sharedChessMultiHandle = null;
+          return origClose(reason);
+        };
+      }
+      return backend._sharedChessMultiHandle;
+    },
+
+    openBlackjack({ connectPush = true, client = null } = {}) {
+      if (!isStaging && !client) return makeBlackjackStagingOnlyHandle(origin);
+      const c = client || new BlackjackClient({ baseUrl: STAGING_ORIGIN, transport: backend.transport, session: backend.session, reconnect: false });
+      const h = makeBlackjackHandle(backend, c, { ownsClient: Boolean(client ? false : true), connectPush });
+      h.defaultConnectPush = connectPush;
+      openGames.add(h);
+      const origClose = h.close.bind(h);
+      h.close = (arg) => {
+        if (!isBlackjackLifecycleCloseArg(arg)) return origClose(arg);
+        openGames.delete(h);
+        return origClose(arg);
+      };
+      const origDispose = h.dispose.bind(h);
+      h.dispose = (reason) => { openGames.delete(h); return origDispose(reason); };
+      return h;
+    },
+    getBlackjack(opts = {}) {
+      if (!backend._sharedBlackjackHandle) {
+        const h = backend.openBlackjack(opts);
+        if (h && h.stagingOnly) return h;
+        backend._sharedBlackjackHandle = h;
+      }
+      return backend._sharedBlackjackHandle;
+    },
+
     async openExistingGame(kind, gameId, opts = {}) {
       if (kind === 'backgammon') {
         const h = backend.openBackgammon(opts);
@@ -1117,6 +1582,18 @@ function createBackend(opts = {}) {
       if (kind === 'chess') {
         const h = backend.openChess(opts);
         await h.load(gameId, { connectPush: opts.connectPush !== false });
+        return h;
+      }
+      if (kind === 'blackjack') {
+        const h = backend.openBlackjack(opts);
+        if (h && h.ok === false && h.stagingOnly) return h;
+        await h.open(gameId, { connectPush: opts.connectPush !== false });
+        return h;
+      }
+      if (kind === 'chess-multi') {
+        const h = backend.openChessMulti(opts);
+        if (h && h.ok === false && h.stagingOnly) return h;
+        await h.open(gameId, { connectPush: opts.connectPush !== false });
         return h;
       }
       throw new Error(`unsupported game kind for TTY: ${kind}`);
@@ -1137,4 +1614,13 @@ function createBackend(opts = {}) {
   return backend;
 }
 
-module.exports = { createBackend, STAGING_ORIGIN, isLoopbackHostname, formatChatError: (r) => (r && (r.message || r.error)) || 'error' };
+module.exports = {
+  createBackend,
+  STAGING_ORIGIN,
+  isLoopbackHostname,
+  makeChessMultiHandle,
+  makeChessMultiStagingOnlyHandle,
+  makeBlackjackHandle,
+  makeBlackjackStagingOnlyHandle,
+  formatChatError: (r) => (r && (r.message || r.error)) || 'error',
+};

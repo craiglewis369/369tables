@@ -28,7 +28,7 @@ async function waitUntil(fn, timeoutMs = 2000, intervalMs = 10) {
 }
 
 function mkTmpDir(tag) {
-  const base = '/tmp/opencode';
+  const base = '/tmp/tty-test';
   fs.mkdirSync(base, { recursive: true });
   return fs.mkdtempSync(path.join(base, `tty-core-${tag}-`));
 }

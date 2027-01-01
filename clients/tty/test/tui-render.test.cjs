@@ -10,6 +10,15 @@ const { renderLogin } = require('../tui/screens/login.cjs');
 const { renderLobby } = require('../tui/screens/lobby.cjs');
 const { renderBackgammon } = require('../tui/screens/backgammon.cjs');
 const { renderChess } = require('../tui/screens/chess.cjs');
+const {
+  renderStratego,
+  createStrategoScreen,
+  cellDisplayType,
+  cellHiddenInfo,
+  countPieces,
+  RANK_LETTER,
+} = require('../tui/screens/stratego.cjs');
+const { DEFAULT_ARMY, LAKES } = require('../stratego-core.cjs');
 
 const SGR_RE = /\x1b\[[0-9;]*m/g;
 
@@ -530,5 +539,255 @@ test('Chess controller cursor/selection/flip/input/chat/Esc behavior unchanged (
     assert.equal(lobbyCalls, 1, 'Esc outside input returns to lobby');
   } finally {
     await scr.close();
+  }
+});
+
+const { buildStrategoRealShapeFixture, strategoRealCell } = require('./helpers/stratego-real-shape-fixture.cjs');
+function strategoActiveFixture() { return buildStrategoRealShapeFixture({ setup: false, seat: 0 }); }
+function strategoSetupFixture(seat = 0) { return buildStrategoRealShapeFixture({ setup: true, seat }); }
+
+function strategoFullCell(out, idx, flipped = false) {
+  const lines = stripAnsi(String(out)).split('\n');
+  const br = Math.floor(idx / 10), bc = idx % 10;
+  const dr = flipped ? 9 - br : br;
+  const dc = flipped ? 9 - bc : bc;
+  const gLine = lines[2 + dr * 2];
+  const sLine = lines[3 + dr * 2];
+  assert.equal(gLine.slice(1, 3), String(10 - br).padStart(2, ' '), 'board glyph row rank label sanity');
+  const start = 4 + dc * 5;
+  return {
+    glyph: gLine.slice(start, start + 5),
+    sub: sLine.slice(start, start + 5),
+    glyphCh: gLine[start + 2],
+    subCh: sLine[start + 2],
+  };
+}
+
+function strategoCompactCell(out, idx) {
+  const lines = stripAnsi(String(out)).split('\n');
+  const br = Math.floor(idx / 10), bc = idx % 10;
+  const line = lines[2 + br];
+  assert.equal(line.slice(0, 2), String(10 - br).padStart(2, ' '), 'compact row rank label sanity');
+  const start = 3 + bc * 3;
+  return line.slice(start, start + 3);
+}
+
+test('Stratego real-shape view fixture: own glyphs/letters, hidden enemy ?, lakes, quiet vs attack legal markers', () => {
+  const g = strategoActiveFixture();
+  assert.equal(g.board.length, 100);
+  for (const c of g.board.filter(Boolean)) {
+    assert.deepEqual(Object.keys(c).sort(), ['c', 'id', 'moved', 'revealed', 't'], 'exact real board cell keys, no color/type aliases');
+    assert.ok(c.c === 0 || c.c === 1);
+  }
+  for (const lake of LAKES) assert.equal(g.board[lake], null, `lake ${lake} is null in real board`);
+  assert.equal(LAKES.length, 8);
+
+  for (const [cols, rows] of [[80, 24], [100, 30]]) {
+    for (const variant of [{}, { ascii: true }]) {
+      const out = renderStratego({ game: g, cursor: 87, selected: 84, statusLine: 'real shape' }, { cols, rows, env: {}, noColor: true, ...variant });
+      assertGrid(out, cols, rows, `stratego ${cols}x${rows} ${JSON.stringify(variant)}`);
+      if (variant.ascii) assertAsciiOnly(out, `stratego ascii ${cols}x${rows}`);
+
+      const c84 = strategoFullCell(out, 84);
+      assert.equal(c84.glyphCh, variant.ascii ? 'T' : '○', 'own 84 Scout glyph visible (not empty / not ?)');
+      assert.equal(c84.subCh, 'T', 'own 84 Scout letter T on subline');
+      for (const idx of [90, 94]) {
+        const c = strategoFullCell(out, idx);
+        assert.equal(c.glyphCh, variant.ascii ? 'B' : '✖', `own ${idx} Bomb glyph visible`);
+        assert.equal(c.subCh, 'B', `own ${idx} Bomb letter B`);
+      }
+      const c93 = strategoFullCell(out, 93);
+      assert.equal(c93.glyphCh, variant.ascii ? 'F' : '⚑', 'own 93 Flag glyph visible');
+      assert.equal(c93.subCh, 'F', 'own 93 Flag letter F');
+
+      for (const idx of [4, 14, 24, 35]) {
+        const c = strategoFullCell(out, idx);
+        assert.equal(c.glyph, '  ?  ', `unrevealed enemy ${idx} renders ?`);
+        assert.equal(c.sub, '     ', `unrevealed enemy ${idx} subline has no type letter`);
+      }
+
+      for (const lake of LAKES) {
+        const c = strategoFullCell(out, lake);
+        assert.equal(c.glyphCh, variant.ascii ? '~' : '≈', `lake ${lake} water glyph`);
+        assert.equal(c.sub, '     ', `lake ${lake} blank subline`);
+      }
+
+      const q = strategoFullCell(out, 83);
+      const atk = strategoFullCell(out, 85);
+      assert.equal(q.glyph, '( . )', 'quiet legal target 83 uses ( ) around empty square');
+      assert.equal(atk.glyph, variant.ascii ? '* J *' : '* ▲ *', 'attack legal target 85 uses * * around revealed enemy');
+      assert.equal(atk.sub, '  J  ', 'revealed enemy attack target subline shows its letter');
+      const cur = strategoFullCell(out, 87);
+      assert.ok(cur.glyph[0] === '[' && cur.glyph[4] === ']', 'cursor uses [ ] distinct from quiet and attack');
+      const nonLegal = strategoFullCell(out, 86);
+      assert.ok(nonLegal.glyph[0] === ' ' && nonLegal.glyph[4] === ' ', 'non-legal adjacent 86 has no target marker');
+
+      const expected = countPieces(g);
+      assert.ok(expected.own > 0 && expected.enemy > 0);
+      const infoLine = stripAnsi(out).split('\n').find(l => /own:\d+ foe:\d+/.test(l)) || '';
+      const m = /own:(\d+) foe:(\d+)/.exec(infoLine);
+      assert.ok(m, `info line has own/foe counts: ${infoLine}`);
+      assert.equal(Number(m[1]), expected.own, 'info own count exact');
+      assert.equal(Number(m[2]), expected.enemy, 'info foe count exact (untruncated 2-digit)');
+      assert.equal(expected.lakes, 8);
+    }
+  }
+
+  const savedNoColor = process.env.NO_COLOR;
+  delete process.env.NO_COLOR;
+  try {
+    const colored = renderStratego({ game: g, cursor: 87, selected: 84 }, { cols: 100, rows: 30, theme: 'Midnight', env: {} });
+    assert.ok(SGR_RE.test(colored), 'colored Stratego render emits SGR when NO_COLOR unset');
+    assertGrid(colored, 100, 30, 'stratego colored 100x30');
+  } finally {
+    if (savedNoColor !== undefined) process.env.NO_COLOR = savedNoColor;
+  }
+
+  const noSel = renderStratego({ game: g, cursor: 87, selected: null }, { cols: 80, rows: 24, ascii: true, noColor: true, env: {} });
+  assert.ok(strategoFullCell(noSel, 83).glyph[0] !== '(');
+  assert.ok(strategoFullCell(noSel, 85).glyph[0] !== '*');
+});
+
+test('Stratego hidden-info guard + compact grids (64x20, 50x16) on real cell shape', () => {
+  assert.equal(cellDisplayType({ id: '1:4', c: 1, t: null, revealed: false, moved: false }, 0), null);
+  assert.equal(cellHiddenInfo({ id: '1:4', c: 1, t: null, revealed: false, moved: false }, 0), true);
+
+  assert.equal(cellDisplayType({ id: '1:4', c: 1, t: '10', revealed: false, moved: false }, 0), null);
+  assert.equal(cellDisplayType(strategoRealCell(0, '2', 84, false), 0), '2');
+  assert.equal(rankLetterSafe('F'), 'F');
+  assert.equal(RANK_LETTER['10'], 'M');
+
+  const g = strategoActiveFixture();
+  const expected = countPieces(g);
+  for (const [cols, rows] of [[64, 20], [50, 16]]) {
+    for (const variant of [{}, { ascii: true }]) {
+      const out = renderStratego({ game: g, cursor: 87, selected: 84 }, { cols, rows, env: {}, noColor: true, ...variant });
+      assertGrid(out, cols, rows, `stratego compact ${cols}x${rows} ${JSON.stringify(variant)}`);
+      if (variant.ascii) assertAsciiOnly(out, `stratego compact ascii ${cols}x${rows}`);
+      assert.ok(strategoCompactCell(out, 4).includes('?'), 'compact hidden enemy ?');
+      assert.equal(strategoCompactCell(out, 83), '(.)', 'compact quiet target (.)');
+      assert.equal(strategoCompactCell(out, 85), variant.ascii ? '*J*' : '*▲*', 'compact attack target *J*');
+      assert.ok(strategoCompactCell(out, 42).includes(variant.ascii ? '~' : '≈'), 'compact lake tile');
+      if (cols === 64) {
+        const plain = stripAnsi(out);
+        assert.ok(plain.includes(`Own:${expected.own} Opp:${expected.enemy}`), 'compact summary has exact own/opp counts');
+      }
+    }
+  }
+});
+
+function rankLetterSafe(t) {
+  return RANK_LETTER[String(t)] || '?';
+}
+
+test('Stratego setup preset disclosure renders on real-shape setup view (seat 0 and seat 1)', () => {
+  for (const [seat, coord, idx] of [[0, 'D1', 93], [1, 'G10', 6]]) {
+    const g = strategoSetupFixture(seat);
+    const out = renderStratego({ game: g, presetArmy: DEFAULT_ARMY.slice() }, { cols: 100, rows: 30, ascii: true, noColor: true, env: {} });
+    assertGrid(out, 100, 30, `stratego setup 100x30 seat ${seat}`);
+    assertAsciiOnly(out, `stratego setup ascii seat ${seat}`);
+    assert.ok(out.includes('Manual placement: NOT implemented'), 'explicit manual placement disclosure');
+    assert.ok(out.includes('Preset convenience only') && out.includes('NOT an auto-win claim'), 'not a web preset / not auto-win disclosure');
+    assert.ok(out.includes(`Flag at ${coord} (idx ${idx})`), `Flag square ${coord} (idx ${idx}) for seat ${seat}`);
+    assert.ok(out.includes('autoSetupAndReady'), 'preset autoSetupAndReady action shown');
+
+    const compact64 = renderStratego({ game: g, presetArmy: DEFAULT_ARMY.slice() }, { cols: 64, rows: 20, ascii: true, noColor: true, env: {} });
+    assertGrid(compact64, 64, 20, `stratego setup compact 64x20 seat ${seat}`);
+    assertAsciiOnly(compact64, 'stratego setup compact ascii');
+    assert.ok(compact64.includes('Preset DEFAULT_ARMY') && compact64.includes('manual placement n/a'), 'compact setup disclosure');
+    assert.ok(compact64.includes('A') && compact64.includes('J'), 'compact setup keeps full A..J files (no clipped J)');
+  }
+});
+
+test('Stratego full/compact breakpoints never clip board rows or columns (71x24, 72x23, 72x24, 64x20, 50x16)', () => {
+  const active = strategoActiveFixture();
+  for (const [cols, rows] of [[71, 24], [72, 23], [80, 23], [64, 24], [64, 20], [50, 16]]) {
+    for (const isSetup of [false, true]) {
+      const g = isSetup ? strategoSetupFixture(0) : active;
+      const out = renderStratego({ game: g, cursor: 87, selected: isSetup ? null : 84 }, { cols, rows, ascii: true, noColor: true, env: {} });
+      assertGrid(out, cols, rows, `${isSetup ? 'setup' : 'active'} boundary ${cols}x${rows}`);
+      assertAsciiOnly(out, `boundary ${cols}x${rows}`);
+    }
+  }
+
+  const f72 = renderStratego({ game: active, cursor: 87, selected: 84 }, { cols: 72, rows: 24, ascii: true, noColor: true, env: {} });
+  const lines72 = stripAnsi(f72).split('\n');
+  assert.equal(lines72.length, 24);
+  const lastGlyph = strategoFullCell(f72, 90);
+  assert.equal(lastGlyph.glyphCh, 'B', '72x24 full renders rank 1 back-rank Bomb glyph at 90 (not clipped by box slice)');
+  assert.ok(lines72[1].includes('J'), '72x24 full file header includes J');
+
+  const s80 = renderStratego({ game: strategoSetupFixture(0) }, { cols: 80, rows: 24, ascii: true, noColor: true, env: {} });
+  assert.ok(s80.includes('Manual placement: NOT implemented') && s80.includes('NOT an auto-win claim'), '80x24 full setup keeps all disclosures');
+});
+
+test('Stratego controller parses real store cells {c,t,revealed} for select/move, illegal 0-move guard, and u preset setup', async () => {
+  const gActive = strategoActiveFixture();
+  const moved = [];
+  const handle = {
+    gameId: gActive.id,
+    store: { game: gActive },
+    chatStore: { messages: [], canSend: true },
+    on() {},
+    removeListener() {},
+    async getChat() { return { ok: true, messages: [], canSend: true }; },
+    async move(from, to, opts) {
+      moved.push({ from, to, gameId: opts && opts.gameId });
+      const next = { ...handle.store.game, version: handle.store.game.version + 1, legal: [] };
+      handle.store.game = next;
+      return { ok: true, game: next };
+    },
+  };
+  const scr = createStrategoScreen({ requestRender() {} }, { client: handle, chatPollMs: 0 });
+  try {
+    scr.state.cursor = 84;
+    const sel = await scr.handleBoardEnter();
+    assert.deepEqual(sel, { ok: true, selected: 84 }, 'Enter on real {c:0} own piece selects it (not not_own_piece)');
+    assert.equal(scr.state.selected, 84);
+
+    scr.state.cursor = 85;
+    const mv = await scr.handleBoardEnter();
+    assert.equal(mv.ok, true, `legal move 84->85 via controller succeeds: ${mv.error || ''}`);
+    assert.deepEqual(moved, [{ from: 84, to: 85, gameId: gActive.id }], 'move sent integer from/to from view.legal');
+    assert.equal(scr.state.selected, null);
+
+    handle.store.game = gActive;
+    scr.state.game = gActive;
+    scr.state.cursor = 84;
+    await scr.handleBoardEnter();
+    scr.state.cursor = 86;
+    const bad = await scr.handleBoardEnter();
+    assert.equal(bad.ok, false);
+    assert.equal(bad.error, 'illegal_target');
+    assert.equal(moved.length, 1, 'illegal target sent 0 moves');
+  } finally {
+    await scr.close();
+  }
+
+  const gSetup = strategoSetupFixture(0);
+  const gAfter = { ...strategoActiveFixture(), version: 3, id: gSetup.id };
+  const setupCalls = [];
+  const setupHandle = {
+    gameId: gSetup.id,
+    store: { game: gSetup },
+    chatStore: { messages: [], canSend: true },
+    on() {},
+    removeListener() {},
+    async getChat() { return { ok: true, messages: [], canSend: true }; },
+    async autoSetupAndReady(army, opts) {
+      setupCalls.push({ len: army.length, gameId: opts && opts.gameId });
+      setupHandle.store.game = gAfter;
+      return { ok: true, status: 'active', game: gAfter };
+    },
+  };
+  const scr2 = createStrategoScreen({ requestRender() {} }, { client: setupHandle, chatPollMs: 0 });
+  try {
+    const r = await scr2.handleKey('u');
+    assert.equal(r.ok, true, `u preset autoSetupAndReady ok: ${r && r.error}`);
+    assert.deepEqual(setupCalls, [{ len: 40, gameId: gSetup.id }], 'u sent preset 40 army once for current gameId');
+    assert.equal(scr2.state.game.status, 'active', 'screen applied returned active view');
+    assert.ok(scr2.state.statusLine.includes('ACTIVE'), 'status line reports ACTIVE');
+  } finally {
+    await scr2.close();
   }
 });

@@ -100,7 +100,7 @@ test('describeBankTransaction / formatBankTxLine mirror web bank.js labels and d
 });
 
 test('pokerTargetKeyForNetworkId matches server pokerStatsKey slug rules', () => {
-  assert.equal(pokerTargetKeyForNetworkId('369_kimittyb005f5aa2_9d34527f636efde7'), 'human:369_kimittyb005f5aa2_9d34527f636efde7');
+  assert.equal(pokerTargetKeyForNetworkId('369_playertty0000000_9d34527f636efde7'), 'human:369_playertty0000000_9d34527f636efde7');
   assert.equal(pokerTargetKeyForNetworkId('  Abc DEF!  '), 'human:abc_def');
   assert.equal(pokerTargetKeyForNetworkId(''), null);
   assert.equal(pokerTargetKeyForNetworkId(null), null);
