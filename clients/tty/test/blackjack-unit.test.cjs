@@ -1432,7 +1432,7 @@ test('Lobby x key + line blackjack help + createAppController routing; non-stagi
   assert.equal(calls[1].kind, 'blackjack');
   assert.ok(formatHelp(STAGING_ORIGIN, 't').includes('blackjack (bj) create [name]'));
 
-  const tmp = require('fs').mkdtempSync('/tmp/tty-test/bj-line-unit-');
+  const tmp = require('fs').mkdtempSync(require('os').tmpdir() + '/bj-line-unit-');
   require('fs').chmodSync(tmp, 0o700);
   require('fs').rmSync(tmp, { recursive: true, force: true });
 });

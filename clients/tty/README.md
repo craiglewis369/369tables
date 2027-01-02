@@ -49,8 +49,13 @@ actions cleanly instead of sending them.
 - `d` or `m` — direct messages
 - `b` — Backgammon practice (cube off); `B` — bank
 - `f`/`F` — fixed-cube Backgammon create / buy-in tables
-- In Backgammon: full-width board with player headers and chat
-  strip; `v` cycles board views CHECKERS -> VALUES -> COUNTS
+- In Backgammon: full-screen panels around the colored board,
+  with player headers and chat strip; `v` cycles board views
+  CHECKERS -> VALUES -> COUNTS. VALUES shows real denominations
+  when the game provides them, and neutral X-/O- labels in
+  free/practice games.
+- `node preview-backgammon.cjs` — offline Backgammon board
+  preview; no account, cookies, or network
 - On cube tables: `d` opens the double preview, `y`/Enter sends
   the exact quote, `n`/Esc cancels; `a`/`x` accept/decline when
   a cube decision is yours to answer

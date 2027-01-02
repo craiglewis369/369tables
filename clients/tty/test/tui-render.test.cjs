@@ -354,25 +354,25 @@ test('Backgammon prototype full layout: row slots, headers, >/* labels, views, c
 
   assert.ok(plain[1].startsWith(' X  '), `r2 seat0 tag X header: ${plain[1]}`);
   assert.ok(plain[1].includes('Pips ') && plain[1].includes('< TURN'), 'r2 header has Pips and < TURN');
-  assert.ok(plain[1].includes('24 -> 1') && plain[1].includes('5K chips'), 'r2 direction and cosmetic chip label');
+  assert.ok(plain[1].includes('24 -> 1') && plain[1].includes('- chips'), 'r2 direction and neutral chip label when no real values');
   assert.ok(plain[2].startsWith(' O  '), `r3 seat1 tag O header: ${plain[2]}`);
   assert.ok(plain[2].includes('Pips ') && plain[2].includes('1 -> 24') && !plain[2].includes('< TURN'), 'r3 seat1 not turn');
 
-  const cellsOf = row => Array.from({ length: 13 }, (_, k) => row.slice(2 + k * 5, 2 + (k + 1) * 5).trim());
+  const cellsOf = row => Array.from({ length: 13 }, (_, k) => row.slice(7 + k * 5, 7 + (k + 1) * 5).trim());
   assert.deepEqual(cellsOf(plain[3]), ['13', '14', '15', '16', '17', '18', 'BAR', '19', '20', '21', '22', '23', '24']);
 
   assert.deepEqual(cellsOf(plain[15]), ['12', '11', '10', '9', '>8', '7', 'BAR', '6', '*5', '4', '3', '2', '1']);
   assert.ok(plain[15].includes('>8') && plain[15].includes('*5'), 'label row has >srcNum and *tgtNum');
   assert.ok(out.includes('48;5;114'), 'selected label uses prototype green bg (palette idx 2 = 114)');
 
-  const slotAt = (row, k) => row.slice(2 + k * 5, 2 + (k + 1) * 5);
+  const slotAt = (row, k) => row.slice(7 + k * 5, 7 + (k + 1) * 5);
   assert.ok(slotAt(plain[14], 4).includes('X'), 'h=1 (r15) checker on point 8');
   assert.ok(slotAt(plain[12], 4).includes('X'), 'h=3 (r13) checker on point 8');
   assert.equal(slotAt(plain[11], 4).trim(), '', 'h=4 (r12) blank on 3-stack');
   assert.equal(slotAt(plain[10], 4).trim(), '', 'h=5 (r11) blank on 3-stack');
 
   assert.ok(plain[9].includes('Dice') && plain[9].includes('> source') && plain[9].includes('* target'), `center row: ${plain[9]}`);
-  assert.ok(plain[9].includes('Turn ') && plain[9].includes('cosmetic fallback'), 'center row Turn + cosmetic note');
+  assert.ok(plain[9].includes('Turn ') && plain[9].includes('no chip values'), 'center row Turn + no-values note');
   assert.ok(plain[16].includes('Move 1/'), `status Move i/n: ${plain[16]}`);
   assert.ok(plain[16].includes('8/5') && plain[16].includes('(3)'), 'status from/to (die)');
   const chatStrip = plain.slice(17, 22).join('\n');
@@ -408,16 +408,17 @@ test('Backgammon prototype VALUES (X5K/O1K + real denominations) and COUNTS (Xx5
   const vOut = renderBackgammon({ ...baseState, viewMode: 'values' }, { cols: 80, rows: 24, theme: 'Midnight', env: {} });
   assertGrid(vOut, 80, 24, 'values 80x24');
   const vPlain = stripAnsi(vOut);
-  assert.ok(vPlain.includes('X5K') && vPlain.includes('O1K'), 'VALUES contains X5K and O1K cells');
-  assert.ok(vPlain.split('\n')[1].includes('5K chips'), 'header contains 5K chips in cosmetic fallback');
-  assert.ok(vPlain.includes('(cosmetic fallback)'), 'cosmetic-fallback note in center row when values cosmetic');
+  assert.ok(vPlain.includes('X-') && vPlain.includes('O-'), 'VALUES shows neutral X-/O- cells when no real values');
+  assert.ok(vPlain.split('\n')[1].includes('- chips'), 'header contains - chips when no real values');
+  assert.ok(vPlain.includes('(no chip values)'), 'no-values note in center row when values absent');
+  assert.ok(!vPlain.includes('X5K') && !vPlain.includes('O1K'), 'no invented 5K/1K values in fallback');
 
   const realState = { ...baseState, viewMode: 'values', game: { ...bgFixture(), checkerValues: [2000, 500] } };
   const rOut = renderBackgammon(realState, { cols: 80, rows: 24, theme: 'Midnight', env: {} });
   const rPlain = stripAnsi(rOut);
   assert.ok(rPlain.includes('X2K') && rPlain.includes('O500'), 'VALUES uses real per-checker values from state');
   assert.ok(rPlain.split('\n')[1].includes('2K chips'), 'header uses real denomination chips label');
-  assert.ok(!rPlain.includes('cosmetic fallback'), 'no cosmetic fallback note when real denominations present');
+  assert.ok(!rPlain.includes('no chip values') && !rPlain.includes('cosmetic'), 'no fallback note when real denominations present');
 
   const cOut = renderBackgammon({ ...baseState, viewMode: 'counts' }, { cols: 80, rows: 24, noColor: true, env: {} });
   const cPlain = stripAnsi(cOut);
@@ -436,7 +437,7 @@ test('Backgammon prototype VALUES (X5K/O1K + real denominations) and COUNTS (Xx5
   assert.ok(ckAscii.includes('(X)') && ckAscii.includes('(O)'), 'ascii (X)/(O) cells present');
   assertAsciiOnly(ckAscii, 'ascii checkers board');
   const ckUni = stripAnsi(renderBackgammon({ ...baseState, viewMode: 'checkers' }, { cols: 80, rows: 24, ascii: false, env: {} }));
-  assert.ok(ckUni.includes('● X') && ckUni.includes('○ O') && ckUni.includes('·'), 'unicode checkers glyphs and middle-dot');
+  assert.ok(ckUni.includes('(X)') && ckUni.includes('(O)') && !/[●○]/.test(ckUni), 'PowerShell-safe checker labels in both modes');
 });
 
 test('Backgammon prototype exact grids at 80x24, 100x30, 76x22, 64x20, 50x16 + compact below 62x20, noColor zero SGR, ascii zero unicode', () => {
@@ -968,5 +969,30 @@ test('Stratego controller parses real store cells {c,t,revealed} for select/move
     assert.ok(scr2.state.statusLine.includes('ACTIVE'), 'status line reports ACTIVE');
   } finally {
     await scr2.close();
+  }
+});
+
+test('Midnight fills complete player cells and keeps both end points in view', () => {
+  const state = { game: bgFixture(), viewMode: 'values' };
+  for (const cols of [62, 65, 80, 110, 170]) {
+    const grid = renderBackgammon(state, { cols, rows: 24, theme: 'Midnight', env: {} });
+    assertGrid(grid, cols, 24, 'Midnight ' + cols);
+    const lines = grid.split('\n');
+    const labels = stripAnsi(lines[cols >= 110 ? 5 : 3]);
+    assert.match(labels, /13.*BAR.*24/);
+    assert.match(stripAnsi(lines[cols >= 110 ? 17 : 15]), /12.*>8.*BAR.*\*5.*\s1\s/);
+    assert.match(grid, /48;5;221m *X- /);
+    assert.match(grid, /48;5;81m *O- /);
+    assert.match(lines[cols >= 110 ? 17 : 15], /48;5;114m *>8 /);
+  }
+});
+
+test('Full console keeps game details, board, legal moves, chat and footer visible', () => {
+  const state = {game:bgFixture(), statusLine:'Loaded v4', chat:[{name:'Bot',text:'Hello '.repeat(16)+'end_of_chat'}]};
+  for (const [cols,rows] of [[110,24],[120,30],[230,74]]) {
+    const out = renderBackgammon(state,{cols,rows,ascii:true,noColor:true});
+    assertGrid(out, cols, rows, 'wide table');
+    for (const label of ['Game bg_render_fixture','Board (points 1-24)','Legal (4)','Table chat (1)','end_of_chat','Status: Loaded v4','Esc Lobby','Q Quit']) assert.ok(out.includes(label),label);
+    assert.ok(out.split('\n')[rows-1].includes('Tab Chat'));
   }
 });

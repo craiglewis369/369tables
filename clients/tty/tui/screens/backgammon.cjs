@@ -665,10 +665,8 @@ function deriveBgValues(g, state, ascii) {
     if (anyReal) {
       seatInfo.push({ label: lbl, totalStr: totalNum !== null ? fmtTotalVal(totalNum) : 'n/a', cosmetic: false });
     } else {
-      const cosLbl = s === 0 ? '1K' : '5K';
-      const cosUnit = s === 0 ? 1000 : 5000;
-      const cosTotal = cosUnit * (bgOnBoardCount(g, s) + bc);
-      seatInfo.push({ label: cosLbl, totalStr: '~' + fmtTotalVal(cosTotal), cosmetic: true });
+
+      seatInfo.push({ label: '-', totalStr: '0', cosmetic: true });
     }
   }
 
@@ -928,7 +926,7 @@ function boardInnerLines(g, innerW, ascii, p, state = {}) {
   }
 
   if (viewMode === 'values') {
-    lines.push(textRow(`Dice: ${diceLabel(g, ascii)}  VALUES${vals.fallback ? ' (cosmetic fallback)' : ''}`));
+    lines.push(textRow(`Dice: ${diceLabel(g, ascii)}  VALUES${vals.fallback ? ' (no chip values)' : ''}`));
   } else if (viewMode === 'counts') {
     lines.push(textRow(`Dice: ${diceLabel(g, ascii)}  COUNTS`));
   } else {
@@ -960,7 +958,7 @@ function seatHeaderLine(g, vals, s, ascii) {
   const lbl = asciiClean(info.label || '', ascii).slice(0, 5);
   const ch = checkerGlyph(s, ascii);
   const base = `${ch} ${nm} [${lbl}] Total:${info.totalStr} Bar:${barVal(g, s)} Off:${offVal(g, s)} Pips:${bgPipsForSeat(g, s)}`;
-  let line = info.cosmetic ? base + ' cosm' : base;
+  let line = base;
   if (g && g.spectator !== true && (g.seat === 0 || g.seat === 1) && s === g.seat && g.cubeAccount && typeof g.cubeAccount === 'object') {
     const an = Number(g.cubeAccount.net), al = Number(g.cubeAccount.liability);
     if (Number.isFinite(an) && Number.isFinite(al)) line += ` Net:${fmtSigned(an)} Liab:${fmtInt(al)}`;
@@ -1092,18 +1090,12 @@ function bgFitPad(str, w) {
   return padVisible(truncateVisible(String(str === undefined || str === null ? '' : str), w), w);
 }
 
-function bgMid5(str) {
-  const s = truncateVisible(String(str === undefined || str === null ? '' : str), 5);
-  const left = Math.max(0, Math.floor((5 - visibleWidth(s)) / 2));
-  return padVisible(' '.repeat(left) + s, 5);
-}
-
 function bgSeatTag(seat) {
   return seat === 1 ? 'O' : 'X';
 }
 
 function bgCosChipLabel(seat) {
-  return seat === 1 ? '1K' : '5K';
+  return '-';
 }
 
 function bgIsBarFromLocal(from) {
@@ -1131,7 +1123,12 @@ function bgTurnCounter(g) {
 }
 
 function renderFullPrototypeBackgammon(state, o, g) {
-  const { cols, rows, ascii, p } = o;
+  const { ascii, p } = o;
+
+  const panels = o.cols >= 110 && o.rows >= 24;
+  const cols = panels ? o.cols : Math.min(o.cols, o.cols >= 110 ? 115 : 100);
+  const rows = o.rows;
+  const margin = ' '.repeat(Math.floor((o.cols - cols) / 2));
   const board = Array.isArray(g.board) ? g.board : new Array(24).fill(0);
   const players = playersArr(g);
   const viewMode = bgViewMode(state);
@@ -1151,8 +1148,15 @@ function renderFullPrototypeBackgammon(state, o, g) {
   const selToIdx = selMove && !bgIsOffToLocal(selMove.to) ? bgPointOrNull(selMove.to) : null;
 
   const hasRight = cols >= 110;
-  const rightW = hasRight ? Math.min(38, Math.max(28, Math.floor(cols * 0.3))) : 0;
-  const boardAreaW = hasRight ? (cols - rightW - 1) : cols;
+  const rightW = panels ? Math.max(34, Math.round(cols * .34)) : hasRight ? cols - 77 : 0;
+  const boardAreaW = panels ? cols - rightW - 3 : hasRight ? (cols - rightW - 1) : cols;
+
+  const cellW = boardAreaW === 80 ? 5 : Math.floor(boardAreaW / 13);
+  const inset = ' '.repeat(Math.floor((boardAreaW - cellW * 13) / 2));
+  const cell = text => {
+    const fit = truncateVisible(text, cellW);
+    return padVisible(' '.repeat(Math.floor((cellW - visibleWidth(fit)) / 2)) + fit, cellW);
+  };
 
   const chipLabelForSeat = s => {
     const raw = vals.available ? (vals.seatInfo[s].label || bgCosChipLabel(s)) : bgCosChipLabel(s);
@@ -1175,28 +1179,28 @@ function renderFullPrototypeBackgammon(state, o, g) {
     const name = bgAsciiClean(playerName(players[seat], `Player ${seat}`), ascii) || `Player ${seat}`;
     const chipStr = `${chipLabelForSeat(seat)} chips`;
     const pips = bgPipsForSeat(g, seat);
-    const s = ` ${bgSeatTag(seat)}  ${bgFitPad(name, 8)}${bgFitPad(chipStr, 11)}Pips ${bgFitPad(String(pips), 5)}Bar ${barVal(g, seat)}   Off ${bgFitPad(String(offVal(g, seat)), 4)}${seat === 0 ? '24 -> 1' : '1 -> 24'}${rolled && turnSeat === seat ? '   < TURN' : ''}`;
+    const s = ` ${bgSeatTag(seat)}  ${bgFitPad(name, 8)}${bgFitPad(chipStr, 11)}Pips ${bgFitPad(String(pips), 5)}Bar ${barVal(g, seat)}   Off ${bgFitPad(String(offVal(g, seat)), 4)}${seat === 0 ? '24 -> 1' : '1 -> 24'}${g.status === 'active' && !g.opening && turnSeat === seat ? '   < TURN' : ''}`;
     return bgProtoColor(s, seat === 0 ? 1 : 0, -1, p);
   };
 
-  const checkerText = seat => ascii
-    ? `(${bgSeatTag(seat)})`
-    : (seat === 0 ? '● X' : '○ O');
+  const checkerText = seat => `(${bgSeatTag(seat)})`;
 
-  const boardRow = (top, h) => {
+  const boardRow = (top, h, depth = 5) => {
+    const stride = Math.floor(depth / 5);
+    const padding = h && (h-1) % stride !== Math.floor(stride / 2);
+    if (h) h = h > 5 * stride ? 99 : Math.ceil(h / stride);
     const leftIds = top ? [12, 13, 14, 15, 16, 17] : [11, 10, 9, 8, 7, 6];
     const rightIds = top ? [18, 19, 20, 21, 22, 23] : [5, 4, 3, 2, 1, 0];
     const barSeat = top ? 0 : 1;
-    let str = '  ';
+    let str = inset;
 
     const emitBar = () => {
       const bc = barVal(g, barSeat);
       if (h === 0) {
         const barSel = Boolean(selMove && bgIsBarFromLocal(selMove.from) &&
           (turnSeat === barSeat || barVal(g, barSeat) > 0));
-        const fg = (barSel || bc > 0) ? 4 : 6;
-        const bg = barSel ? 2 : (bc > 0 ? 3 : 4);
-        str += bgProtoColor(barSel ? '>BAR ' : ' BAR ', fg, bg, p);
+        const fg = barSel ? 4 : 6;
+        str += bgProtoColor(cell(barSel ? '>BAR' : 'BAR'), fg, barSel ? 2 : -1, p);
         return;
       }
       const draw = bc > 0 && (viewMode === 'counts' ? h === 1 : h <= bc);
@@ -1206,9 +1210,9 @@ function renderFullPrototypeBackgammon(state, o, g) {
         if (viewMode === 'counts' || (h === 5 && bc > 5)) txt = `${tag}x${bc}`;
         else if (viewMode === 'values') txt = tag + barValLabel(barSeat, h - 1);
         else txt = checkerText(barSeat);
-        str += bgProtoColor(bgMid5(txt), 4, barSeat === 0 ? 1 : 0, p);
+        str += bgProtoColor(cell(padding ? '' : txt), 4, barSeat === 0 ? 1 : 0, p);
       } else {
-        str += bgProtoColor('  |  ', 6, 4, p);
+        str += bgProtoColor(cell('|'), 6, -1, p);
       }
     };
 
@@ -1221,7 +1225,7 @@ function renderFullPrototypeBackgammon(state, o, g) {
       const isTgt = !isSrc && selToIdx !== null && i === selToIdx;
       if (h === 0) {
         const mk = isSrc ? '>' : (isTgt ? '*' : '');
-        str += bgProtoColor(bgMid5(mk + String(label)), mk ? 4 : 6, mk ? 2 : (label % 2 ? 4 : 5), p);
+        str += bgProtoColor(cell(mk + String(label)), mk ? 4 : 6, mk ? 2 : 4, p);
         return;
       }
       const draw = n > 0 && (viewMode === 'counts' ? h === 1 : h <= n);
@@ -1231,10 +1235,10 @@ function renderFullPrototypeBackgammon(state, o, g) {
         if (viewMode === 'counts' || (h === 5 && n > 5)) txt = `${tag}x${n}`;
         else if (viewMode === 'values') txt = tag + pointValLabel(i, seat, h - 1);
         else txt = checkerText(seat);
-        str += bgProtoColor(bgMid5(txt), 4, seat === 0 ? 1 : 0, p);
+        str += bgProtoColor(cell(padding ? '' : txt), 4, seat === 0 ? 1 : 0, p);
       } else {
-        const empty = h === 1 ? (ascii ? '.' : '·') : ' ';
-        str += bgProtoColor(bgMid5(empty), 6, label % 2 ? 4 : 5, p);
+        const empty = h === 1 && !padding ? '.' : ' ';
+        str += bgProtoColor(cell(empty), 6, label % 2 ? 4 : 5, p);
       }
     };
 
@@ -1248,12 +1252,14 @@ function renderFullPrototypeBackgammon(state, o, g) {
     ? (diceArr.length ? diceArr.join(' ') : 'used')
     : (diceArr.length ? diceArr.join(' ') : '-');
   const centerBase = `Turn ${bgTurnCounter(g)}  Dice ${dicePart}  > source  * target`;
-  const cosNote = vals.fallback ? ' (cosmetic fallback)' : '';
+  const cosNote = vals.fallback ? ' (no chip values)' : '';
   const cubeShort = cubeLineText(g, Math.max(12, Math.min(44, boardAreaW)), ascii, state);
-  const centerLine = bgProtoColor(
-    truncateVisible(bgAsciiClean(`${centerBase}${cosNote} ${cubeShort}`, ascii), boardAreaW),
-    6, -1, p
-  );
+  const showCube = g.cubeRules || g.doubleOffer != null || Number(g.cubeLimit) > 1;
+  const centerText = bgAsciiClean(showCube
+    ? `Turn ${bgTurnCounter(g)}  Dice ${dicePart}  ${cubeShort}`
+    : centerBase + cosNote, ascii);
+  const centerLine = bgProtoColor(' '.repeat(Math.max(0, Math.floor((boardAreaW - visibleWidth(centerText)) / 2))) +
+    truncateVisible(centerText, boardAreaW), 6, -1, p);
 
   let statusMsg;
   const isFinished = g.status === 'finished' || Boolean(g.win) || g.winner === 0 || g.winner === 1;
@@ -1311,8 +1317,61 @@ function renderFullPrototypeBackgammon(state, o, g) {
   };
 
   const modeNames = { checkers: 'CHECKERS', values: 'CHIP VALUES', counts: 'COUNTS' };
-  const titleLeft = p.title(`369 TABLES / BACKGAMMON / ${modeNames[viewMode] || 'CHECKERS'}`);
+  const titleLeft = bgProtoColor(' 369 ', 4, 1, p) + bgProtoColor(' TABLES / ', 0, -1, p) + p.title(`BACKGAMMON / ${modeNames[viewMode] || 'CHECKERS'}`);
   const titleRight = p.accent(`[${p.theme}]`);
+  if (panels) {
+    const { wrapPlain } = require('../ansi.cjs');
+    const height = rows - 5;
+    const panel = (content, w, h, title) => borderBox(content, w, h, {
+      title, ascii, p: { ...p, border: s => bgProtoColor(s, 6, -1, p) }
+    });
+    const info = cubeViewInfo(g, Date.now(), cubeAnchorForState(g, state));
+    const offers = info.enabled && info.pendingOffer
+      ? cubeOfferPanelLines(g, state, ascii).map(s => bgAsciiClean(s, ascii)) : [];
+    const boardLines = [headerLine(0), headerLine(1)];
+    const depth = Math.max(5, Math.floor((height - 9 - offers.length) / 2));
+    boardLines.push(boardRow(true, 0));
+    for (let i = 1; i <= depth; i++) boardLines.push(boardRow(true, i, depth));
+    boardLines.push(centerLine);
+    for (let i = depth; i >= 1; i--) boardLines.push(boardRow(false, i, depth));
+    boardLines.push(boardRow(false, 0));
+    const turnHint = legal.length ? statusMsg.replace('Left/Right', 'Up/Down')
+      : isFinished ? statusMsg : bgTurnLabel(g) + (g.seat === g.turn && !rolled ? '   R Roll' : '');
+    boardLines.push(bgProtoColor(' ' + bgAsciiClean(turnHint, ascii), 2, -1, p));
+    if (boardLines.length + offers.length <= height - 2) boardLines.push(...offers);
+    else boardLines.splice(height - 2 - offers.length, offers.length, ...offers);
+    const left = panel(boardLines, boardAreaW + 2, height, 'Board (points 1-24)');
+    const moveHeight = Math.min(height - 5, Math.max(6, legal.length + 2, Math.floor(height * .4)));
+    const chatHeight = height - moveHeight;
+    const moves = windowSlice(legal, sel, Math.min(legal.length, moveHeight - 2));
+    const moveRows = moves.slice.map((m,i) => {
+      const n = i + moves.start;
+      const label = bgFitPad(bgAsciiClean((n === sel ? '> ' : '  ') + formatBgMoveLine(m,n+1), ascii), rightW-2);
+      return n === sel ? bgProtoColor(label, 4, 2, p) : label;
+    });
+    if (!legal.length) moveRows.push(' No moves available');
+    const msgs = Array.isArray(state.chat) ? state.chat : state.chat?.messages || [];
+    const history = msgs.slice(-chatHeight).flatMap(m =>
+      wrapPlain(bgAsciiClean(chatLineSafe(m, 1024, ascii), ascii), rightW-4, {ascii}).map(line=>' '+line));
+    const chat = history.slice(-(chatHeight-3));
+    while (chat.length < chatHeight-3) chat.unshift('');
+    chat.push(state.supportsChat === false ? ' Chat unavailable' : ' [Tab] Chat input');
+    const side = [...panel(moveRows, rightW, moveHeight, 'Legal ('+legal.length+')'),
+      ...panel(chat, rightW, chatHeight, 'Table chat ('+msgs.length+')')];
+    const meta = bgAsciiClean(`Game ${g.id || '-'} | ${g.status} | Seat ${g.seat} | Turn: ${bgTurnLabel(g)} | v${g.version ?? '-'} | U Refresh`, ascii);
+    const footer = state.inputMode === 'chat' || state.inputMode === 'move'
+      ? bgAsciiClean(state.inputMode === 'chat' ? `Chat: ${state.chatInput || ''}_` : `Move: ${state.moveInput || ''}_`,ascii) : bgAsciiClean('Status: '+(state.busy ? '[busy] ' : '')+(state.statusLine || 'Ready.'), ascii);
+    const screen = [leftRight(titleLeft,titleRight,cols),meta,...left.map((l,i)=>l+' '+side[i]),
+      footer, leftRight('Mode: '+viewMode.toUpperCase()+'  |  Up/Down Select   Enter Play   M Type move',cubeLineText(g,cols-65,ascii,state),cols),
+      'V Views  R Roll  D Double  A Accept  X Pass  Tab Chat  U Refresh  T Theme  ? Help  Esc Lobby  Q Quit'];
+    if (state.cubePreviewOpen) {
+      const content = cubePreviewPanelLines(g,state,ascii).map(s=>bgAsciiClean(s,ascii));
+      const box = panel(content,boardAreaW+2,Math.min(height,content.length+2),'Cube preview (no POST until y/Enter)');
+      box.forEach((l,i)=>{screen[i+2]=l+' '+side[i];});
+    }
+    return composeScreenGrid(screen,cols,rows,ascii);
+  }
+
   const lines = [];
   lines.push(truncateVisible(leftRight(titleLeft, titleRight, boardAreaW), boardAreaW));
   lines.push(headerLine(0));
@@ -1344,7 +1403,9 @@ function renderFullPrototypeBackgammon(state, o, g) {
     while (rightRows.length < 15) rightRows.push('');
     for (let i = 1; i <= 15; i++) {
       const leftPart = bgFitPad(lines[i], boardAreaW);
-      const rightPart = bgFitPad(bgAsciiClean(rightRows[i - 1] || '', ascii), rightW);
+      const row = bgFitPad(bgAsciiClean(rightRows[i - 1] || '', ascii), rightW);
+      const rightPart = row.startsWith('> ') ? bgProtoColor(row, 4, 2, p)
+        : i === 1 ? bgProtoColor(row, 0, -1, p) : row;
       lines[i] = leftPart + ' ' + rightPart;
     }
   }
@@ -1384,7 +1445,8 @@ function renderFullPrototypeBackgammon(state, o, g) {
     }
   }
 
-  return composeScreenGrid(fitted, cols, rows, ascii);
+  const top = Array(Math.floor((o.rows - rows) / 2)).fill('');
+  return composeScreenGrid([...top, ...fitted.map(line => margin + line)], o.cols, o.rows, ascii);
 }
 
 function renderBackgammon(state = {}, opts = {}) {
@@ -1433,7 +1495,7 @@ function createBackgammonScreen(ctx, options = {}) {
     moveInput: '',
     chatInput: '',
     selectedMove: 0,
-    viewMode: 'checkers',
+    viewMode: 'values',
     busy: false,
     statusLine: 'Initializing Backgammon...',
     lastError: null,
