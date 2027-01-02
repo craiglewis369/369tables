@@ -1,6 +1,6 @@
 {
   "name": "369tables-tty-client",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Zero-dependency 369 Tables TTY client (full-screen TUI + line mode + headless core)",
   "type": "commonjs",
   "bin": {
