@@ -210,15 +210,20 @@ class ChessClient extends EventEmitter {
     requestTimeoutMs = 15000,
     reconnect = false,
     onRequestLog = null,
+    allowLive = false,
     random = Math.random,
   } = {}) {
     super();
 
     const origin = new URL(baseUrl).origin;
-    if (origin !== STAGING_ORIGIN) {
-      throw new Error(`ChessClient BUILD RUN 2 is staging-only: baseUrl must be ${STAGING_ORIGIN} (got ${origin})`);
+    const originUrl = new URL(origin);
+    const isLoopbackOrigin = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(originUrl.hostname);
+    const liveAllowed = originUrl.protocol === 'https:' && allowLive === true;
+    if (origin !== STAGING_ORIGIN && !isLoopbackOrigin && !liveAllowed) {
+      throw new Error(`ChessClient origin policy: ${origin} not allowed (staging, loopback, or https + allowLive:true)`);
     }
     this.baseUrl = origin;
+    this.allowLive = liveAllowed;
     this.random = random;
 
     this.ownsCore = false;
@@ -242,9 +247,9 @@ class ChessClient extends EventEmitter {
       this.core = new ClientCore({
         baseUrl: this.baseUrl,
         cookieFile,
-        allowHosts: ['127.0.0.1'],
-        allowPorts: [3701],
-        allowLive: false,
+        allowHosts: [originUrl.hostname],
+        allowPorts: [Number(originUrl.port) || (originUrl.protocol === 'https:' ? 443 : 80)],
+        allowLive: this.allowLive,
         timeoutMs: requestTimeoutMs,
         onRequestLog,
       });
@@ -256,8 +261,9 @@ class ChessClient extends EventEmitter {
 
     if (this.transport.baseUrl) {
       const tOrigin = new URL(this.transport.baseUrl).origin;
-      if (tOrigin !== STAGING_ORIGIN) {
-        throw new Error(`ChessClient transport guard: transport baseUrl ${tOrigin} != staging ${STAGING_ORIGIN}`);
+      const tLoopback = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(new URL(tOrigin).hostname);
+      if (tOrigin !== this.baseUrl && !tLoopback && !this.allowLive) {
+        throw new Error(`ChessClient transport guard: transport baseUrl ${tOrigin} != client origin ${this.baseUrl}`);
       }
     }
 

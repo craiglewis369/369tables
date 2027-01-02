@@ -1,4 +1,6 @@
 'use strict';
+// BUILD RUN 8 — Stage 8B offline unit tests for the live cube contract (package 536 cube1).
+// Zero real sockets: in-memory fake transports / monkey-patched transport methods only.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -101,6 +103,7 @@ test('8B rules defaults: Astra example exact, fresh copies, core default legacy 
   fresh.limit = 64;
   assert.strictEqual(DEFAULT_PRACTICE_CUBE_RULES.limit, 4, 'frozen constant not mutated by caller copy');
 
+  // Pure builder checks
   const legacy = buildBackgammonCreateBody({ mode: 'practice', bot: false });
   assert.strictEqual(legacy.ok, true);
   assert.ok(!('cubeRules' in legacy.body), 'undefined cubeRules omitted -> legacy default');
@@ -120,6 +123,7 @@ test('8B rules defaults: Astra example exact, fresh copies, core default legacy 
   const customStake = buildBackgammonCreateBody({ mode: 'practice', cubeRules: defaultPracticeCubeRules(), cubeStake: 25 });
   assert.strictEqual(customStake.body.buyIn, 25);
 
+  // Traditional legacy vs explicit null: cubeLimit compatibility path only when cubeRules === undefined
   const tradLegacy = buildBackgammonCreateBody({ mode: 'traditional', buyIn: 10, cubeLimit: 4 });
   assert.strictEqual(tradLegacy.body.confirmBuyIn, 120);
   assert.strictEqual(tradLegacy.body.cubeLimit, 4);
@@ -127,6 +131,7 @@ test('8B rules defaults: Astra example exact, fresh copies, core default legacy 
   assert.strictEqual(tradOff.body.confirmBuyIn, 30, 'cubeRules:null forces cubeLimit=1 in server traditional terms');
   assert.ok(!('cubeLimit' in tradOff.body));
 
+  // Core methods
   const posts = [];
   const t = makeFakeTransport(async (rec) => {
     if (rec.method === 'POST' && rec.path === '/api/369tables/backgammon') {
@@ -207,6 +212,7 @@ test('8B join echoes confirmCube unchanged with confirmBuyIn and confirmCrapsSta
     assert.deepStrictEqual(r.game.cubeRules, rulesObj);
     assert.strictEqual(r.game.cubeRules, rulesObj, 'echo reference preserved inside payload semantics');
 
+    // Explicit wrong confirmCube sent unchanged -> server 400 confirm_cube_rules verbatim (no blind retry)
     const rBad = await client.join({ gameId: 'j1', confirmCube: { ...rulesObj, limit: 2 } });
     assert.strictEqual(rBad.ok, false);
     assert.strictEqual(rBad.status, 400);
@@ -214,6 +220,7 @@ test('8B join echoes confirmCube unchanged with confirmBuyIn and confirmCrapsSta
     assert.strictEqual(received.length, 2);
     assert.strictEqual(received[1].confirmCube.limit, 2, 'explicit caller confirmCube echoed unchanged');
 
+    // Cube-off join omits confirmCube and includes confirmBuyIn + confirmCrapsStake
     const postsOff = [];
     const tOff = makeFakeTransport(async (rec) => {
       if (rec.method === 'GET') return res(200, { ok: true, game: { id: 'j2', version: 5, freePlay: true, buyIn: 0, doubleOffer: null } });
@@ -253,7 +260,7 @@ test('8B double({version,quote}) requires explicit quote on cube games and refre
     if (rec.method === 'POST' && rec.path.endsWith('/double')) {
       posts.push(rec.body);
       if (mode === 'review_mismatch') {
-
+        // Simulate concurrent board/balance change -> quote no longer matches (monotonic server version bump)
         currentKey = JSON.stringify([false, 60, 60, 1.6, 1.6]);
         srvVersion += 2;
         mode = 'preview_after_change';
@@ -272,6 +279,7 @@ test('8B double({version,quote}) requires explicit quote on cube games and refre
     client.gameId = 'gc';
     client._resetStoreForNewGame('gc');
 
+    // 1. Missing quote on cube game -> local quote_required, zero POST /double
     const rNoQuote = await client.double({ version: 20 });
     assert.strictEqual(rNoQuote.ok, false);
     assert.strictEqual(rNoQuote.error, 'quote_required');
@@ -279,15 +287,17 @@ test('8B double({version,quote}) requires explicit quote on cube games and refre
     assert.strictEqual(rNoQuote.preview.key, QKEY, 'local refusal surfaces current preview for explicit confirm');
     assert.strictEqual(posts.length, 0, 'no unconfirmed double POST sent');
 
+    // 2. Explicit preview confirm sends exact {version, quote}
     const rOk = await client.double({ version: 20, quote: QKEY });
     assert.strictEqual(rOk.ok, true);
     assert.deepStrictEqual({ version: posts[0].version, quote: posts[0].quote }, { version: 20, quote: QKEY });
     assert.strictEqual(rOk.game.doubleOffer, 0, 'offerer seat 0 preserved');
     assert.strictEqual(rOk.cube.decision.respond, false, 'offerer already approved -> respond false');
 
+    // 3. review_cube_quote 409 -> refresh-on-409 GET, no second POST, fresh preview key exposed
     mode = 'review_mismatch';
     currentKey = QKEY;
-
+    // Reset focused store to a fresh game id so prior accepted-offer store state never interferes
     const postsBeforeAll = posts.length;
     void postsBeforeAll;
     const postsBefore = posts.length;
@@ -300,6 +310,7 @@ test('8B double({version,quote}) requires explicit quote on cube games and refre
     assert.strictEqual(rMismatch.game.cubePreview.key, currentKey, 'refreshed game carries new cubePreview.key');
     assert.notStrictEqual(rMismatch.game.cubePreview.key, QKEY);
 
+    // 4. cube_offer_expired and cannot_double 409 also refresh without retrying POST
     for (const m of ['offer_expired_409', 'cannot_double_409']) {
       mode = m;
       const b = posts.length;
@@ -311,6 +322,7 @@ test('8B double({version,quote}) requires explicit quote on cube games and refre
       assert.strictEqual(r.error, m === 'offer_expired_409' ? 'cube_offer_expired' : 'cannot_double');
     }
 
+    // 5. Legacy cube-off game still posts without quote and surfaces legacy cannot_double
     mode = 'preview';
     const tLeg = makeFakeTransport(async (rec) => {
       if (rec.method === 'GET') return res(200, { ok: true, game: { id: 'leg', version: 4, mode: 'practice', doubleOffer: null } });
@@ -340,7 +352,7 @@ test('8B double({version,quote}) requires explicit quote on cube games and refre
 test('8B accept/decline use exact server routes (incl. revised-quote approve/withdraw); no invented endpoints', async () => {
   const calls = [];
   let current = cubeGame('gr', 0, {
-    doubleOffer: 1,
+    doubleOffer: 1, // original offerer is seat 1; seat 0 is responder
     cubeDecision: { add: [100, 100], ratios: [2, 2], pass: 100, respond: true, revised: false },
     cubePreview: undefined,
   });
@@ -348,7 +360,7 @@ test('8B accept/decline use exact server routes (incl. revised-quote approve/wit
     if (rec.method === 'GET') return res(200, { ok: true, game: current });
     calls.push({ path: rec.path, body: rec.body });
     if (rec.path.endsWith('/accept')) {
-
+      // Accept triggers funding change -> revised quote requiring both seats, including seat 0 (offerer)
       current = cubeGame('gr', 0, {
         version: current.version + 1, doubleOffer: 1, message: 'Funding changed. Review the revised offer.',
         cubeDecision: { add: [60, 60], ratios: [1.6, 1.6], pass: 100, respond: true, revised: true },
@@ -356,7 +368,7 @@ test('8B accept/decline use exact server routes (incl. revised-quote approve/wit
       return res(200, { ok: true, game: current });
     }
     if (rec.path.endsWith('/decline')) {
-
+      // Offerer withdraws revised quote -> game continues active
       current = cubeGame('gr', 0, { version: current.version + 1, doubleOffer: null, message: 'Revised offer withdrawn.', cubeDecision: undefined, cubePreview: { add: [100, 100], ratios: [2, 2], pass: 100, key: 'new-prev-key' } });
       return res(200, { ok: true, game: current });
     }
@@ -367,6 +379,7 @@ test('8B accept/decline use exact server routes (incl. revised-quote approve/wit
     client.gameId = 'gr';
     client._resetStoreForNewGame('gr');
 
+    // No offer on this seat? Here seat 0 has respond:true from seat 1 offer.
     const rAcc = await client.acceptDouble({ version: 10 });
     assert.strictEqual(rAcc.ok, true);
     assert.strictEqual(calls[0].path, '/api/369tables/backgammon/gr/accept');
@@ -374,6 +387,7 @@ test('8B accept/decline use exact server routes (incl. revised-quote approve/wit
     assert.strictEqual(rAcc.game.cubeDecision.revised, true);
     assert.strictEqual(rAcc.game.cubeDecision.respond, true);
 
+    // Revised quote: original offerer (seat 0 = doubleOffer) has cubeDecision.respond true -> withdraw via 'decline'
     const rW = await client.declineDouble({ version: 11 });
     assert.strictEqual(rW.ok, true);
     assert.strictEqual(calls[1].path, '/api/369tables/backgammon/gr/decline');
@@ -391,7 +405,7 @@ test('8B accept/decline use exact server routes (incl. revised-quote approve/wit
 });
 
 test('8B cubePreview/cubeDecision/deadline/cubeEvent/cubeAccount/result.net parsers and seat-0 / spectator semantics', () => {
-
+  // Preview: add by payer seat, ratios by collecting seat, pass signed viewer net, liability + viewer add
   const gPrev = cubeGame('p1', 0, {
     cubeRatios: [1, 1], cubeOwner: null,
     cubeAccount: { net: 0, liability: 150, funded: 150, stake: 100 },
@@ -412,20 +426,24 @@ test('8B cubePreview/cubeDecision/deadline/cubeEvent/cubeAccount/result.net pars
   assert.strictEqual(cubePreviewInfo(cubeGame('p2', 0, { cubePreview: { blocked: 'Insufficient funding' } })).canOffer, false);
   assert.strictEqual(cubePreviewInfo(cubeGame('p3', 0, { cubePreview: { blocked: 'Insufficient funding' } })).key, null);
 
+  // cubeDecision.respond seat 0 valid; offerer already approved -> respond false even though opponent offered or self offered
   const dSeat0 = cubeGame('d1', 0, { doubleOffer: 1, cubeDecision: { add: [100, 100], ratios: [2, 2], pass: 100, respond: true, revised: false } });
   assert.strictEqual(cubeOfferedToMe(dSeat0), true, 'seat 0 is valid for respond');
   assert.strictEqual(cubeViewInfo(dSeat0).myDecision, true);
   assert.strictEqual(cubeDecisionInfo(dSeat0).isOfferer, false);
 
+  // Revised quote where original offerer (seat 0) must re-approve
   const dOffererRev = cubeGame('d2', 0, { doubleOffer: 0, cubeDecision: { add: [40, 40], ratios: [1.4, 1.4], pass: 100, respond: true, revised: true } });
   assert.strictEqual(cubeOfferedToMe(dOffererRev), true);
   assert.strictEqual(cubeDecisionInfo(dOffererRev).isOfferer, true);
   assert.strictEqual(cubeDecisionInfo(dOffererRev).youAdd, 40);
 
+  // Server says NOT my decision (cubeDecision.respond === false) even when doubleOffer is opponent seat -> false
   const dNotMine = cubeGame('d3', 0, { doubleOffer: 1, cubeDecision: { add: [100, 100], ratios: [2, 2], pass: 100, respond: false, revised: false } });
   assert.strictEqual(cubeOfferedToMe(dNotMine), false);
   assert.strictEqual(cubeViewInfo(dNotMine).myDecision, false);
 
+  // cubeOwner 0 (falsy!) preserved as owner; cubeRatios & cubeEvent.version & result.net & cubeAccount.net
   const gAccepted = cubeGame('a1', 1, {
     cubeOwner: 0, cube: 2, cubeRatios: [2, 2], cube: undefined,
     cubeAccount: { net: -10, liability: 200, funded: 200, stake: 100 },
@@ -443,15 +461,18 @@ test('8B cubePreview/cubeDecision/deadline/cubeEvent/cubeAccount/result.net pars
   assert.strictEqual(formatCubeRatios([2, 2], true), '2x (s0=s1)');
   assert.strictEqual(formatCubeRatio(1.333333333, false), '1.333333×');
 
+  // Deadline vs clockServerNow; null deadline -> null remaining (no countdown)
   assert.strictEqual(cubeDeadlineRemainingMs({ cubeDeadline: 130000, clockServerNow: 100000 }, 108000, 105000), 27000);
   assert.strictEqual(cubeDeadlineRemainingMs({ cubeDeadline: 130000, clockServerNow: 100000 }, 200000, 100000), 0, 'clamped >= 0');
   assert.strictEqual(cubeDeadlineRemainingMs({ cubeDeadline: null, clockServerNow: 100000 }), null, 'unset deadline -> no countdown');
 
+  // Spectator: even if account/result/cubeDecision were present on object, cubeViewInfo suppresses financials and
+  // exposes ONLY public cubeProposal / public ratios / cubeOwner / cubeEvent.
   const spec = cubeGame('s1', -1, {
     spectator: true, doubleOffer: 1, cubeOwner: 0, cubeRatios: [1, 1], cubeProposal: [2, 1.75],
-    cubeAccount: { net: 500, liability: 900, funded: 1000, stake: 100 },
-    cubeDecision: { add: [100, 50], ratios: [2, 1.75], pass: 100, respond: true },
-    result: { net: [50, -50] },
+    cubeAccount: { net: 500, liability: 900, funded: 1000, stake: 100 }, // must NOT leak
+    cubeDecision: { add: [100, 50], ratios: [2, 1.75], pass: 100, respond: true }, // must NOT leak / act
+    result: { net: [50, -50] }, // must NOT leak
   });
   const specInfo = cubeViewInfo(spec);
   assert.strictEqual(specInfo.spectator, true);
@@ -467,7 +488,7 @@ test('8B cubePreview/cubeDecision/deadline/cubeEvent/cubeAccount/result.net pars
 });
 
 test('8B makeRestGameHandle double quote guard, refresh-on-409, and join confirmCube echo (offline fake transport)', async () => {
-  const tmp = fs.mkdtempSync(require('os').tmpdir() + '/tty8b-rest-');
+  const tmp = fs.mkdtempSync('/tmp/opencode/tty8b-rest-');
   const backend = createBackend({ server: 'https://offline-rest-unit.invalid', configDir: tmp, cookieFile: path.join(tmp, 'cookies.json') });
   const rulesObj = defaultPracticeCubeRules();
   let game = cubeGame('r1', 0, { version: 4, status: 'waiting', seat: -1, cubeRules: rulesObj, cubePreview: undefined });
@@ -495,11 +516,13 @@ test('8B makeRestGameHandle double quote guard, refresh-on-409, and join confirm
     const lr = await h.load('r1');
     assert.strictEqual(lr.ok, true);
 
+    // Preview not yet present while waiting -> handle.double returns quote_required (no POST)
     const d0 = await h.double({});
     assert.strictEqual(d0.ok, false);
     assert.strictEqual(d0.error, 'quote_required');
     assert.strictEqual(posts.filter(x => x.path.endsWith('/double')).length, 0);
 
+    // Join echoes confirmCube unchanged + confirmBuyIn + confirmCrapsStake
     const j = await h.join();
     assert.strictEqual(j.ok, true);
     const jp = posts.find(x => x.path.endsWith('/join'));
@@ -508,6 +531,7 @@ test('8B makeRestGameHandle double quote guard, refresh-on-409, and join confirm
     assert.strictEqual(jp.body.confirmCrapsStake, 0);
     assert.strictEqual(jp.body.version, 4);
 
+    // With cubePreview.key present, double({quote}) still surfaces 409 and refreshes fresh preview
     const d1 = await h.double({ quote: 'rk1' });
     assert.strictEqual(d1.ok, false);
     assert.strictEqual(d1.error, 'cannot_double');
@@ -524,6 +548,11 @@ test('8B makeRestGameHandle double quote guard, refresh-on-409, and join confirm
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+// ---------------------------------------------------------------------------
+// BUILD RUN 8C — Offline 8C screen preview/decision/celebration + simulated cleanup tests.
+// Zero real sockets: fake handles / in-memory fake transports only.
+// ---------------------------------------------------------------------------
 
 const RULES_8C = { limit: 4, first: 'opening', funds: 'partial', timeout: 'cancel', seconds: 30, pause: 60, minimum: 1, unit: 'chips' };
 
@@ -629,11 +658,13 @@ test('8C preview panel rows contain Pass net / Liab / Confirm; full and compact 
   assert.match(joined, /Confirm: y or Enter/);
   for (const r of rows) assert.ok(/^[\x20-\x7e]*$/.test(r), 'ascii-only row: ' + r);
 
+  // Partial raise preview: liabilityAfter tracks partial add and tag reflects PARTIAL.
   const gPart = cube8PreviewGame({ cubePreview: { add: [40, 40], ratios: [1.4, 1.4], partial: true, pass: 100, key: 'k-part' } });
   const partTxt = cubePreviewPanelLines(gPart, {}, true).join('\n');
   assert.match(partTxt, /PARTIAL RAISE preview/);
   assert.match(partTxt, /Liab now 100 -> 140/);
 
+  // Full 100x30 render contains the preview box rows and matches exact grid geometry.
   const full = renderBackgammon({ game: g, cubePreviewOpen: true, statusLine: 'Double preview', syncText: '' }, { cols: 100, rows: 30, theme: 'Midnight', ascii: true, noColor: true, env: {} });
   assertExactGrid(full, 100, 30, '8C full preview 100x30');
   assert.ok(full.includes('Cube preview'), 'preview box title rendered');
@@ -642,12 +673,14 @@ test('8C preview panel rows contain Pass net / Liab / Confirm; full and compact 
   assert.ok(full.includes('Confirm: y or Enter'), 'Confirm row rendered');
   assert.ok(!/[^\x00-\x7f]/.test(full.replace(/\x1b\[[0-9;]*m/g, '')), 'ascii only full frame');
 
+  // Compact 50x16 render with previewOpen stays exact grid and shows preview summary rows (Pass net / Liab).
   const compact = renderBackgammon({ game: g, cubePreviewOpen: true, statusLine: 'Double preview', syncText: '' }, { cols: 50, rows: 16, theme: 'Midnight', ascii: true, noColor: true, env: {} });
   assertExactGrid(compact, 50, 16, '8C compact preview 50x16');
   assert.ok(compact.includes('Double preview'), 'compact preview panel rows rendered');
   assert.ok(compact.includes('Pass (your net): +100'), 'compact Pass net row rendered');
   assert.ok(compact.includes('Liab now 100 -> 200'), 'compact Liab row rendered');
 
+  // 80x24 default grid also renders cleanly with preview open.
   const std = renderBackgammon({ game: g, cubePreviewOpen: true, statusLine: 'Double preview', syncText: '' }, { cols: 80, rows: 24, theme: 'Midnight', ascii: true, noColor: true, env: {} });
   assertExactGrid(std, 80, 24, '8C std preview 80x24');
   assert.ok(std.includes('Confirm'));
@@ -659,17 +692,19 @@ test('8C preview modal controller: d opens with 0 POSTs, Esc/n cancel with 0 POS
   const { ctx, counts } = makeScreenCtx(handle);
   const scr = createBackgammonScreen(ctx, { handle, chatPollMs: 0 });
   try {
-
+    // d opens preview from state without sending double.
     await scr.handleKey({ name: 'char', ch: 'd' });
     assert.equal(scr.state.cubePreviewOpen, true);
     assert.equal(scr.isEditing(), true);
     assert.equal(handle.posts.length, 0);
 
+    // Esc cancels preview ONLY (never navigates to lobby while preview modal open).
     await scr.handleKey({ name: 'esc' });
     assert.equal(scr.state.cubePreviewOpen, false);
     assert.equal(handle.posts.length, 0);
     assert.equal(counts.lobby, 0);
 
+    // n cancels preview with 0 POSTs.
     await scr.handleKey({ name: 'char', ch: 'd' });
     assert.equal(scr.state.cubePreviewOpen, true);
     await scr.handleKey({ name: 'char', ch: 'n' });
@@ -677,18 +712,21 @@ test('8C preview modal controller: d opens with 0 POSTs, Esc/n cancel with 0 POS
     assert.equal(handle.posts.length, 0);
     assert.equal(counts.lobby, 0);
 
+    // Unrelated keys (r/a/x) are swallowed while modal open -> 0 POSTs.
     await scr.handleKey({ name: 'char', ch: 'd' });
     await scr.handleKey({ name: 'char', ch: 'r' });
     await scr.handleKey({ name: 'char', ch: 'a' });
     await scr.handleKey({ name: 'char', ch: 'x' });
     assert.equal(handle.posts.length, 0);
 
+    // y confirms and sends exact cubePreview.key ONCE via handle.double.
     await scr.handleKey({ name: 'char', ch: 'y' });
     assert.equal(handle.posts.length, 1);
     assert.equal(handle.posts[0].kind, 'double');
     assert.deepStrictEqual(handle.posts[0].args, { quote: 'key-abc-123', version: g.version });
     assert.equal(scr.state.cubePreviewOpen, false);
 
+    // Re-open after state refresh with Enter path too, then verify 2 total POSTs.
     handle.store.game = g;
     scr.applyGame(g);
     await scr.handleKey({ name: 'char', ch: 'd' });
@@ -696,6 +734,7 @@ test('8C preview modal controller: d opens with 0 POSTs, Esc/n cancel with 0 POS
     assert.equal(handle.posts.length, 2);
     assert.equal(handle.posts[1].args.quote, 'key-abc-123');
 
+    // Missing key on state -> confirm refuses locally with 0 additional POSTs.
     const gNoKey = cube8PreviewGame({ id: 'bg8c_nokey', version: 50, cubePreview: { add: [100, 100], ratios: [2, 2], pass: 100, key: '' } });
     handle.store.game = gNoKey;
     scr.applyGame(gNoKey);
@@ -711,7 +750,7 @@ test('8C preview modal controller: d opens with 0 POSTs, Esc/n cancel with 0 POS
 });
 
 test('8C decision keys disabled when cubeDecision.respond=false (postsSent 0, seat 0 / seat 1 / revised / spectator), enabled when respond=true', async () => {
-
+  // 1. Offerer seat 0 waiting on opponent: respond=false -> a/x refuse locally with postsSent 0.
   const gWait = cube8PreviewGame({
     doubleOffer: 0,
     cubePreview: undefined,
@@ -733,6 +772,7 @@ test('8C decision keys disabled when cubeDecision.respond=false (postsSent 0, se
     assert.equal(handle.posts.length, 0, 'zero handle calls/posts when respond=false');
   } finally { await scr.close(); }
 
+  // 2. Seat 1 revised quote already approved by this seat: respond=false, revised=true -> disabled text, 0 posts.
   const gRev = cube8PreviewGame({
     seat: 1, turn: 1, doubleOffer: 0,
     cubePreview: undefined,
@@ -749,6 +789,7 @@ test('8C decision keys disabled when cubeDecision.respond=false (postsSent 0, se
     assert.equal(handle.posts.length, 0);
   } finally { await scr.close(); }
 
+  // 3. Offeree seat 1 with respond=true -> enabled hints and real routes fire once each.
   const gCan = cube8PreviewGame({
     seat: 1, turn: 0, doubleOffer: 0,
     cubePreview: undefined,
@@ -767,6 +808,7 @@ test('8C decision keys disabled when cubeDecision.respond=false (postsSent 0, se
     assert.equal(handle.posts[1].kind, 'cubeRespond:decline');
   } finally { await scr.close(); }
 
+  // 4. Spectator: public proposal only, no preview/decision, all cube keys send 0 POSTs.
   const gSpec = cube8PreviewGame({
     seat: -1, spectator: true, doubleOffer: 0, cubeProposal: [2, 2],
     cubeAccount: undefined, cubePreview: undefined, cubeDecision: undefined,
@@ -807,15 +849,18 @@ test('8C celebration once per cubeEvent.version guard across rerenders, game ver
     assert.match(scr.state.statusLine, /owner=seat 1/);
     const firstStatus = scr.state.statusLine;
 
+    // Game version advances (subsequent moves) with the SAME cubeEvent.version -> no new celebration.
     const r2 = scr.applyGame({ ...base, version: 31 });
     assert.equal(r2.newCubeEvent, false);
     assert.equal(scr.state.cubeBannerCount, 1);
     assert.equal(scr.state.statusLine, firstStatus);
 
+    // Explicit refreshAll with same cubeEvent.version -> count still 1, celebration status preserved.
     await scr.refreshAll();
     assert.equal(scr.state.cubeBannerCount, 1);
     assert.equal(scr.state.statusLine, firstStatus);
 
+    // Newer cubeEvent.version triggers once; out-of-order older version afterwards is ignored.
     const r3 = scr.applyGame({ ...base, version: 33, cubeEvent: { version: 31, partial: true, ratios: [3, 3] } });
     assert.equal(r3.newCubeEvent, true);
     assert.equal(scr.state.cubeBannerCount, 2);
@@ -824,11 +869,12 @@ test('8C celebration once per cubeEvent.version guard across rerenders, game ver
     assert.equal(r4.newCubeEvent, false);
     assert.equal(scr.state.cubeBannerCount, 2);
 
+    // Guard is per game id: a different game id tracks its own cubeEvent.version sequence.
     const otherId = 'bg8c_other_game';
     const r5 = scr.applyGame({ ...base, id: otherId, version: 5, cubeEvent: { version: 5, partial: false, ratios: [2, 2] } });
     assert.equal(r5.newCubeEvent, true);
     assert.equal(scr.state.cubeBannerCount, 3);
-
+    // Returning to original game with its last seen event version 31 does not re-celebrate.
     const r6 = scr.applyGame({ ...base, id: base.id, version: 35, cubeEvent: { version: 31, partial: true, ratios: [3, 3] } });
     assert.equal(r6.newCubeEvent, false);
     assert.equal(scr.state.cubeBannerCount, 3);
@@ -862,6 +908,7 @@ test('8C cleanupTrackedGame allows simulated freePlay cube practice (buyIn/pot >
   assert.equal(posts.length, 1);
   assert.ok(posts[0].p.endsWith('/resign'));
 
+  // Real buy-in game (mode fixed, freePlay false) still refused with zero POSTs.
   g = { id: 'bg8c_real_buyin', status: 'active', version: 2, mode: 'fixed', freePlay: false, buyIn: 1, pot: 2 };
   posts.length = 0;
   const r2 = await cleanupTrackedGame({ transport, kind: 'backgammon', gameId: 'bg8c_real_buyin' });

@@ -279,13 +279,18 @@ class BankClient extends EventEmitter {
     session = null,
     requestTimeoutMs = 15000,
     onRequestLog = null,
+    allowLive = false,
   } = {}) {
     super();
     const origin = new URL(baseUrl || STAGING_ORIGIN).origin;
-    if (origin !== STAGING_ORIGIN) {
-      throw new Error(`BankClient is staging-only: baseUrl must be ${STAGING_ORIGIN} (got ${origin})`);
+    const originUrl = new URL(origin);
+    const isLoopbackOrigin = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(originUrl.hostname);
+    const liveAllowed = originUrl.protocol === 'https:' && allowLive === true;
+    if (origin !== STAGING_ORIGIN && !isLoopbackOrigin && !liveAllowed) {
+      throw new Error(`BankClient origin policy: ${origin} not allowed (staging, loopback, or https + allowLive:true)`);
     }
-    this.baseUrl = STAGING_ORIGIN;
+    this.baseUrl = origin;
+    this.allowLive = liveAllowed;
     this.ownsCore = false;
     this._closed = false;
     this.requestTimeoutMs = requestTimeoutMs;
@@ -305,9 +310,9 @@ class BankClient extends EventEmitter {
       this.core = new ClientCore({
         baseUrl: STAGING_ORIGIN,
         cookieFile,
-        allowHosts: ['127.0.0.1'],
-        allowPorts: [3701],
-        allowLive: false,
+        allowHosts: [originUrl.hostname],
+        allowPorts: [Number(originUrl.port) || (originUrl.protocol === 'https:' ? 443 : 80)],
+        allowLive: this.allowLive,
         timeoutMs: requestTimeoutMs,
         onRequestLog,
       });
@@ -319,8 +324,9 @@ class BankClient extends EventEmitter {
 
     if (this.transport && this.transport.baseUrl) {
       const tOrigin = new URL(this.transport.baseUrl).origin;
-      if (tOrigin !== STAGING_ORIGIN) {
-        throw new Error(`BankClient transport guard: transport baseUrl ${tOrigin} != staging ${STAGING_ORIGIN}`);
+      const tLoopback = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(new URL(tOrigin).hostname);
+      if (tOrigin !== this.baseUrl && !tLoopback && !this.allowLive) {
+        throw new Error(`BankClient transport guard: transport baseUrl ${tOrigin} != client origin ${this.baseUrl}`);
       }
     }
 

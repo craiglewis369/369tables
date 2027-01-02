@@ -1,4 +1,6 @@
 'use strict';
+// Stage 2 unit tests: client-core hardening. ZERO network sockets are opened (all HTTP seams are in-memory fakes;
+// loopback URLs are strings only). Temp files live under /tmp/opencode and are cleaned up.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -28,7 +30,7 @@ async function waitUntil(fn, timeoutMs = 2000, intervalMs = 10) {
 }
 
 function mkTmpDir(tag) {
-  const base = '/tmp/tty-test';
+  const base = '/tmp/opencode';
   fs.mkdirSync(base, { recursive: true });
   return fs.mkdtempSync(path.join(base, `tty-core-${tag}-`));
 }
@@ -40,6 +42,7 @@ function cleanupDir(dir) {
 const UUID_TAG_1 = '11111111-2222-4333-8444-555555555555';
 const UUID_TAG_2 = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 
+// In-memory fake ClientRequest / IncomingMessage for SseStream requestImpl seam.
 function makeSseHttpHarness() {
   const calls = [];
   return {
@@ -97,7 +100,7 @@ class FakeStream extends EventEmitter {
     return { closed: true, deferred: false };
   }
   emitEvent(ev) {
-    if (this.closed) return;
+    if (this.closed) return; // stream-level closed drops like real SseStream; epoch test calls _emitRaw below
     this.emit('event', ev);
   }
   emitRawEvent(ev) { this.emit('event', ev); }
@@ -166,13 +169,16 @@ test('Transport guard: loopback allowed with allowPorts; non-loopback blocked by
   );
   assert.strictEqual(spyCalls, 0);
 
+  // Default baseUrl is live, allowLive defaults to false -> MUST refuse pre-socket.
   const tLiveDefault = new Transport({ baseUrl: 'https://369tables.app', requestImpl });
   await assert.rejects(() => tLiveDefault.get('/api/369tables/session'), /non-loopback host .* blocked/);
   await assert.rejects(() => tLiveDefault.get('https://104.131.181.132/api/x'), /cross-origin|non-loopback/);
   assert.strictEqual(spyCalls, 0);
 
+  // Constructor with allowLive:true + http live baseUrl refuses (https required).
   assert.throws(() => new Transport({ baseUrl: 'http://369tables.app', allowLive: true }), /requires https/);
 
+  // Non-loopback explicit live URL allowed ONLY when allowLive:true AND baseUrl matches https origin.
   let httpsCalled = 0;
   const httpsSpy = (mod, opts, cb) => {
     httpsCalled += 1;
@@ -250,22 +256,27 @@ test('CookieJar 0600 enforcement, repair, symlink refusal, origin binding, corru
     assert.strictEqual(jar.header(), 'tables369_session=def456');
     assert.strictEqual(jar.modeString(), '600');
 
+    // Wrong-origin Set-Cookie ignored
     jar.applySetCookie(['tables369_session=evil; Path=/'], 'http://other.example');
     assert.strictEqual(jar.header(), 'tables369_session=def456');
 
+    // Cross-origin file rejected
     const jarOther = new CookieJar(file, 'http://127.0.0.1:9999');
     assert.strictEqual(jarOther.load(), false);
     assert.strictEqual(jarOther.hasSession(), false);
     assert.match(jarOther.lastLoadWarning, /origin mismatch/);
 
+    // Max-Age=0 deletion persists empty jar
     jar.applySetCookie(['tables369_session=; Path=/; Max-Age=0'], 'http://127.0.0.1:3701');
     assert.strictEqual(jar.hasSession(), false);
     assert.strictEqual(jar.modeString(), '600');
 
+    // Corrupt JSON returns false with warning instead of throwing
     fs.writeFileSync(file, '{not json', { mode: 0o600 });
     assert.strictEqual(jar.load(), false);
     assert.match(jar.lastLoadWarning, /JSON parse failed/);
 
+    // Symlink refused
     const target = path.join(dir, 'target.json');
     fs.writeFileSync(target, JSON.stringify({ cookies: { tables369_session: 'steal' } }), { mode: 0o600 });
     const linkPath = path.join(dir, 'link.json');
@@ -286,6 +297,7 @@ test('CookieJar Windows NTFS 666 parity vs POSIX 600 enforcement (simulated win3
   assert.strictEqual(shouldEnforcePosixMode('darwin'), true);
   assert.strictEqual(shouldEnforcePosixMode(), process.platform !== 'win32');
 
+  // NTFS simulator: chmod is a no-op on mode bits and files always report 0666.
   const ntfsChmods = [];
   const ntfsHooks = {
     chmodSync(p, m) { ntfsChmods.push([p, m]); },
@@ -295,6 +307,7 @@ test('CookieJar Windows NTFS 666 parity vs POSIX 600 enforcement (simulated win3
     },
   };
 
+  // 1. win32 + 666: save/applySetCookie/load all succeed, no chmod calls, session round-trips.
   const winDir = mkTmpDir('jar-win32');
   try {
     const f = path.join(winDir, 'cookies.json');
@@ -310,6 +323,7 @@ test('CookieJar Windows NTFS 666 parity vs POSIX 600 enforcement (simulated win3
     assert.strictEqual(jarWinReload.lastLoadWarning, null, 'no mode warning on win32 666');
     assert.strictEqual(ntfsChmods.length, 0, 'win32 never chmods cookie file or config dir');
 
+    // Even on real Linux fs with 0666 on disk, win32 load skips mode repair and leaves file untouched.
     const real666 = path.join(winDir, 'real666.json');
     fs.writeFileSync(real666, JSON.stringify({ origin: 'http://127.0.0.1:3701', cookies: { tables369_session: 'real666' } }));
     fs.chmodSync(real666, 0o666);
@@ -321,6 +335,7 @@ test('CookieJar Windows NTFS 666 parity vs POSIX 600 enforcement (simulated win3
     cleanupDir(winDir);
   }
 
+  // 2. posix + 600: default Linux construction passes and writes real 0600.
   const posixDir = mkTmpDir('jar-posix');
   try {
     const f = path.join(posixDir, 'cookies.json');
@@ -333,14 +348,16 @@ test('CookieJar Windows NTFS 666 parity vs POSIX 600 enforcement (simulated win3
     assert.strictEqual(jarPosixReload.load(), true);
     assert.strictEqual(jarPosixReload.header(), 'tables369_session=posix-cookie');
 
+    // Also verify default real-fs Linux jar is 0600 on disk (POSIX 600 enforcement NOT weakened).
     if (process.platform !== 'win32') {
       const realJar = new CookieJar(path.join(posixDir, 'real.json'), 'http://127.0.0.1:3701');
       realJar.applySetCookie(['tables369_session=real; Path=/'], 'http://127.0.0.1:3701');
       assert.strictEqual(realJar.modeString(), '600');
     }
 
+    // 3. posix + 666 (chmod ineffective / mode stays 666): post-save verification MUST throw.
     const posix666Hooks = {
-      chmodSync() {},
+      chmodSync() {}, // simulate chmod failing to tighten bits
       statSync(p) {
         const st = fs.statSync(p);
         return { ...st, mode: (st.mode & ~0o777) | (st.isDirectory() ? 0o700 : 0o666), isDirectory: () => st.isDirectory(), isFile: () => st.isFile() };
@@ -396,32 +413,38 @@ test('SessionManager restore-only never calls /login; explicit login single-flig
     fakeTransport.jar = jar;
     const sm = new SessionManager({ transport: fakeTransport, jar });
 
+    // 1. no cookie -> no_cookie, zero /login
     let r = await sm.restore();
     assert.strictEqual(r.ok, false);
     assert.strictEqual(r.status, 'no_cookie');
     assert.strictEqual(fakeTransport.posts.filter(x => x.p.endsWith('/login')).length, 0);
 
+    // 2. explicit bad login -> needsAuth, no retry storm
     const lBad = await sm.login('u1', 'wrong-pass');
     assert.strictEqual(lBad.ok, false);
     assert.strictEqual(fakeTransport.posts.filter(x => x.p.endsWith('/login')).length, 1);
 
+    // 3. explicit good login (two concurrent calls single-flighted -> 1 extra /login)
     const [l1, l2] = await Promise.all([sm.login('u1', 'right-pass'), sm.login('u1', 'right-pass')]);
     assert.strictEqual(l1.ok, true);
     assert.strictEqual(l2.ok, true);
     assert.strictEqual(fakeTransport.stats.loginCount, 2, '2 single logins total (bad + good single-flight), concurrent call merged');
     assert.strictEqual(jar.modeString(), '600');
 
+    // 4. restore with valid cookie in fresh SessionManager never touches /login
     const sm2 = new SessionManager({ transport: fakeTransport, jar: new CookieJar(jarFile, 'http://127.0.0.1:3701') });
     const rr = await sm2.restore();
     assert.strictEqual(rr.ok, true);
     assert.strictEqual(rr.loginCount, 2);
     assert.strictEqual(fakeTransport.posts.filter(x => x.p.endsWith('/login')).length, 2);
 
+    // 5. invalidated cookie -> needsAuth with no auto-login
     cookieVal = 'revoked';
     const rr2 = await sm2.restore();
     assert.strictEqual(rr2.status, 'needsAuth');
     assert.strictEqual(fakeTransport.stats.loginCount, 2);
 
+    // 6. logout network failure still clears local cookie
     cookieVal = 'valid-cookie';
     await sm2.restore();
     failLogoutNetwork = true;
@@ -457,7 +480,7 @@ test('SSEParser survives every byte-split boundary, CRLF, UTF-8 multibyte, multi
   assert.strictEqual(ref.events[0].event, 'ready');
   assert.strictEqual(ref.events[1].data, 'first line\n♔♛🎲 second');
   assert.strictEqual(ref.events[1].id, '11');
-  assert.strictEqual(ref.events[2].id, '12:weird');
+  assert.strictEqual(ref.events[2].id, '12:weird'); // field name is 'id:weird'? no: split at first colon -> field 'id', value '12:weird'
   assert.strictEqual(ref.events[3].id, '12:weird', 'lastEventId persists across events without id');
 
   const buf = Buffer.from(raw, 'utf8');
@@ -468,7 +491,7 @@ test('SSEParser survives every byte-split boundary, CRLF, UTF-8 multibyte, multi
     assert.deepStrictEqual(got.events, ref.events, `chunk size ${size} event mismatch`);
     assert.strictEqual(got.comments, ref.comments, `chunk size ${size} comment mismatch`);
   }
-
+  // Random arbitrary splits (30 trials)
   for (let trial = 0; trial < 30; trial++) {
     const chunks = [];
     let i = 0;
@@ -494,6 +517,7 @@ test('SseStream watchdog fires and closes stream; non-200 emits once with Retry-
   assert.deepStrictEqual(order, ['watchdog', 'closed']);
   assert.strictEqual(sse.closed, true);
 
+  // 401 non-200 with retry-after
   const h2 = makeSseHttpHarness();
   const sse2 = new SseStream({ baseUrl: 'http://127.0.0.1:3701', transport, watchdogMs: 1000, requestImpl: h2.requestImpl });
   const non200s = [];
@@ -509,6 +533,7 @@ test('SseStream watchdog fires and closes stream; non-200 emits once with Retry-
   assert.strictEqual(non200s[0].retryAfter, 3);
   assert.strictEqual(closedCount, 1);
 
+  // Non-loopback guard rejects before requestImpl
   const h3 = makeSseHttpHarness();
   const liveT = new Transport({ baseUrl: 'https://369tables.app' });
   assert.throws(() => new SseStream({ baseUrl: 'https://369tables.app', transport: liveT, requestImpl: h3.requestImpl }), /non-loopback/);
@@ -533,12 +558,14 @@ test('SseStream close() never truncates a 6-frame group across chunks and bounds
   sse.connect();
   h.calls[0].respond(200, {});
 
+  // First chunk: primary + 1 trailing frame (2 of 6).
   h.calls[0].push(frames[0] + frames[1]);
   assert.strictEqual(seen.length, 2);
   assert.strictEqual(sse.closed, false, 'must stay open while group incomplete');
   assert.strictEqual(h.calls[0].req.destroyedByCaller, false, 'underlying socket must not be destroyed mid-group');
   assert.ok(closeDeferredInfo && closeDeferredInfo.framesSeen === 1);
 
+  // Second chunk: remaining 4 frames.
   h.calls[0].push(frames.slice(2).join(''));
   await new Promise(r => setImmediate(r));
   assert.strictEqual(sse.closed, true, 'closes after 6th frame');
@@ -547,6 +574,7 @@ test('SseStream close() never truncates a 6-frame group across chunks and bounds
   assert.ok(seen.every(e => e.id === '77'));
   assert.strictEqual(h.calls[0].req.destroyedByCaller, true);
 
+  // Stalled partial group still closes after closeGraceMs (never hangs forever).
   const h2 = makeSseHttpHarness();
   const sse2 = new SseStream({ baseUrl: 'http://127.0.0.1:3701', transport, watchdogMs: 0, closeGraceMs: 50, requestImpl: h2.requestImpl });
   sse2.connect();
@@ -561,11 +589,12 @@ test('SseStream close() never truncates a 6-frame group across chunks and bounds
 test('PushFlags: enabled-only single fallback timers, in-flight skip, header-loss trigger, verified-bind stop, auth block', async () => {
   const flags = new PushFlags({ fallbackCadenceMs: { game5c: 40, account: 1000, lounge: 1000, notice: 1000 } });
   try {
-
+    // Unenabled resources do NOT start timers on Off
     flags.handleEvent({ event: 'loungeOff', data: '1' });
     flags.handleEvent({ event: 'accountOff', data: '1' });
     assert.strictEqual(flags.activeFallbackCount(), 0, 'no idle pollers for non-enabled resources');
 
+    // Enabled game5c: duplicate Off keeps exactly 1 timer
     flags.enableResource('game5c');
     flags.handleEvent({ event: 'tableLink5', data: 'tok-f' });
     flags.handleEvent({ event: 'gameOff5c', data: '1' });
@@ -575,6 +604,7 @@ test('PushFlags: enabled-only single fallback timers, in-flight skip, header-los
     assert.strictEqual(flags.stats.fallbackStarts.game5c, 1);
     assert.strictEqual(flags.stats.duplicatesIgnored >= 1, true);
 
+    // In-flight tick de-duplication (deterministic concurrent tickNow)
     let inFlightRuns = 0;
     let releaseFirst;
     flags.setFallbackHandler('game5c', () => {
@@ -590,19 +620,21 @@ test('PushFlags: enabled-only single fallback timers, in-flight skip, header-los
     await t1;
     assert.ok(flags.stats.skippedInFlightTicks.game5c >= 1);
 
+    // Bind-header-loss trigger while SSE flag still says gameOn5c (silent-gap window)
     flags.setFallbackHandler('game5c', null);
     flags.handleEvent({ event: 'gameOn5c', data: '1' });
     await new Promise(r => setTimeout(r, 10));
-
+    // binding-managed isn't set yet in this test -> check header loss directly while push flag true:
     flags.reportBindHealthy('game5c');
     assert.strictEqual(flags.activeFallbackCount(), 0, 'fallback stopped only after healthy report');
-    flags.push.game5c = true;
+    flags.push.game5c = true; // push flag claims On
     const hl = flags.reportBindHeaderLoss('game5c', 'test_missing_headers');
     assert.strictEqual(hl.activeFallback, true);
     assert.deepStrictEqual(flags.activeFallbacks(), ['game5c'], 'header-loss starts fallback while push.game5c still true');
     flags.reportBindHealthy('game5c');
     assert.strictEqual(flags.activeFallbackCount(), 0, 'verified bind headers stop header-loss fallback');
 
+    // Auth block stops everything immediately
     flags.handleEvent({ event: 'gameOff5c', data: '1' });
     assert.strictEqual(flags.activeFallbackCount(), 1);
     flags.setAuthBlocked(true);
@@ -634,7 +666,7 @@ test('PushFlags: binding-managed gameOn5c keeps fallback until reportBindHealthy
 });
 
 test('PushConnection: caller-controlled reconnect default off; opt-in backoff reconnects with 1 live stream & epoch guard', async () => {
-
+  // Default manual reconnect
   const made1 = [];
   const flags1 = new PushFlags();
   const transport = new Transport({ baseUrl: 'http://127.0.0.1:3701' });
@@ -659,6 +691,7 @@ test('PushConnection: caller-controlled reconnect default off; opt-in backoff re
   await p1.close();
   flags1.dispose();
 
+  // Opt-in reconnect with backoff + stale epoch events ignored
   const made2 = [];
   const flags2 = new PushFlags();
   const p2 = new PushConnection({
@@ -691,6 +724,7 @@ test('PushConnection: caller-controlled reconnect default off; opt-in backoff re
   sendGroup(made2[1], 'tok-epoch-2');
   assert.strictEqual(p2.token5, 'tok-epoch-2');
 
+  // Late event from old stream must be ignored (epoch guard)
   const beforeGamePush = flags2.push.game5c;
   made2[0].emitRawEvent({ event: 'gameOff5c', data: '1', id: '99' });
   assert.strictEqual(flags2.push.game5c, beforeGamePush, 'stale epoch event did not mutate PushFlags');
@@ -734,6 +768,7 @@ test('PushConnection: 401/403 halt to needsAuth with zero retries; 204 enters pu
     flags.dispose();
   }
 
+  // 204 path
   {
     const made = [];
     const flags = new PushFlags({ fallbackCadenceMs: { game5c: 30 } });
@@ -754,6 +789,7 @@ test('PushConnection: 401/403 halt to needsAuth with zero retries; 204 enters pu
     flags.dispose();
   }
 
+  // 429 Retry-After honored
   {
     const made = [];
     const flags = new PushFlags();
@@ -803,6 +839,7 @@ test('PushConnection + real SseStream: close() inside pulse callback processes w
   await new Promise(r => setImmediate(r));
   assert.strictEqual(flags.push.game5c, true);
 
+  // Next pulse group turns all flags Off. Close is requested on frame 1 ('pulse').
   const lines = [];
   lines.push('id: 2\nevent: pulse\ndata: 1\n\n');
   lines.push('id: 2\nevent: tableLink5\ndata: tok-live\n\n');
@@ -810,7 +847,7 @@ test('PushConnection + real SseStream: close() inside pulse callback processes w
   lines.push('id: 2\nevent: accountOff\ndata: 1\n\n');
   lines.push('id: 2\nevent: loungeOff\ndata: 1\n\n');
   lines.push('id: 2\nevent: noticeOff\ndata: 1\n\n');
-
+  // Split right after frame 1 to prove close does not kill socket before frames 2..6 arrive later
   h.calls[0].push(lines[0]);
   assert.strictEqual(p.flags.push.game5c, true, 'still mid-group (only pulse seen so far)');
 
@@ -864,6 +901,7 @@ test('BindingLedger: header-verified bind, monotonic X-Game-Seq, serialized wire
     assert.strictEqual(flags.activeFallbackCount(), 0, 'push bound healthy -> zero fallback timers');
     assert.strictEqual(ledger.activeRenewalTimers(), 1);
 
+    // Non-loopback/origin invalid? bind never sends wrong token when token rotates mid-flight (covered below)
   } finally {
     await ledger.dispose();
     flags.dispose();
@@ -895,6 +933,7 @@ test('BindingLedger: lease renewal fires on cadence, stops immediately on gameOf
     const seqs = t.calls.map(c => c.seq);
     for (let i = 1; i < seqs.length; i++) assert.ok(seqs[i] > seqs[i - 1], 'seqs strictly increasing across renewals');
 
+    // gameOff5c stops lease timers immediately and starts single fallback
     const callsAtOff = t.calls.length;
     flags.handleEvent({ event: 'gameOff5c', data: '1' });
     assert.strictEqual(ledger.activeRenewalTimers(), 0, 'renewal timer cleared synchronously on gameOff5c');
@@ -903,6 +942,7 @@ test('BindingLedger: lease renewal fires on cadence, stops immediately on gameOf
     await sleep(90);
     assert.strictEqual(t.calls.length, callsAtOff, 'zero bound GETs sent while push flag Off');
 
+    // gameOn5c: fallback stays until delayed rebind headers verified
     delayResponses = true;
     flags.handleEvent({ event: 'gameOn5c', data: '1' });
     await waitUntil(() => releaseDelayed.length === 1, 1000);
@@ -929,7 +969,7 @@ test('BindingLedger: header-less 200 refusal triggers header-loss fallback + bou
     if (mode === 'network_fail') throw new Error('simulated socket drop');
     if (mode === 'headerless') return { status: 200, headers: {}, json: () => ({ ok: true, game: { id: 'g1', version: 9 } }) };
     if (mode === 'deferred' && !deferredArmed) {
-      deferredArmed = true;
+      deferredArmed = true; // hold ONLY the single old-epoch GET; post-reconnect rebind GETs must be answered (proof §1.D)
       await new Promise(r => { rejectFirst = r; });
       return okBind(rec.link, { id: 'g1', version: 10 });
     }
@@ -938,12 +978,13 @@ test('BindingLedger: header-less 200 refusal triggers header-loss fallback + bou
 
   const ledger = new BindingLedger({ transport: t, push, flags, leaseMs: 1000, renewIntervalMs: 400, reprobeBackoffMs: [50, 100], reprobeJitterRatio: 0 });
   try {
-
+    // Network failure consumes seq 1 and does NOT mark bound
     mode = 'network_fail';
     const r1 = await ledger.bind('backgammon:g1', { path: '/api/369tables/backgammon/g1' });
     assert.strictEqual(r1.bound, false);
     assert.strictEqual(r1.seq, 1);
 
+    // Header-less 200 consumes seq 2 (reprobe of seq1? No: next fresh seq), triggers header-loss fallback while push flag null/true
     mode = 'headerless';
     const r2 = await ledger.rebind({ reason: 'probe2' });
     assert.strictEqual(r2.bound, false);
@@ -953,6 +994,7 @@ test('BindingLedger: header-less 200 refusal triggers header-loss fallback + bou
     assert.strictEqual(flags.degraded.has('game5c'), true, 'header-loss marked degraded');
     assert.deepStrictEqual(flags.activeFallbacks(), ['game5c'], 'fallback poller active from header loss');
 
+    // Recovery via bounded re-probe (seq 3 > 2) clears degraded and stops fallback
     mode = 'ok';
     const recovered = await waitUntil(() => flags.degraded.has('game5c') === false, 2000);
     assert.strictEqual(recovered, true, 're-probe recovered binding and cleared header-loss');
@@ -960,13 +1002,14 @@ test('BindingLedger: header-less 200 refusal triggers header-loss fallback + bou
     assert.ok(t.calls[t.calls.length - 1].seq > 2);
     const maxSeqBeforeStale = ledger.seq;
 
+    // Stale epoch response discarded (late pre-reconnect bind response with old token)
     mode = 'deferred';
     const pOld = ledger.rebind({ reason: 'slow_old_epoch' });
     await waitUntil(() => typeof rejectFirst === 'function', 1000);
     push.epoch = 2;
     push.token5 = 'tok-H2';
     flags.handleEvent({ event: 'tableLink5', data: 'tok-H2' });
-
+    // Respond to old request (rejectFirst is resolver of deferred)
     rejectFirst();
     const rOld = await pOld;
     assert.strictEqual(rOld.discarded, true);
@@ -976,6 +1019,7 @@ test('BindingLedger: header-less 200 refusal triggers header-loss fallback + bou
     const ent = ledger.getEntry('backgammon:g1');
     assert.notStrictEqual(ent.boundToken, 'tok-H', 'stale token bind never recorded as current binding');
 
+    // Rebind on new epoch continues monotonic seq above pre-change value (never resets to 1)
     await ledger.rebind({ reason: 'after_new_epoch' });
     assert.ok(ledger.seq > maxSeqBeforeStale);
   } finally {

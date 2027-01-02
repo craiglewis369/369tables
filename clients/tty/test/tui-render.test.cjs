@@ -1,5 +1,5 @@
 'use strict';
-
+// Offline render contract tests for the zero-dep TUI screens (no sockets, no files written).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
@@ -59,9 +59,9 @@ function chessFixture() {
 }
 
 const FIXTURES = {
-  login: { phase: 'username', usernameInput: 'player', passwordLen: 4, serverUrl: 'https://369tables.app', statusMessage: 'Ready' },
+  login: { phase: 'username', usernameInput: 'playerx', passwordLen: 4, serverUrl: 'https://369tables.app', statusMessage: 'Ready' },
   lobby: {
-    account: { username: 'player', displayName: 'Player' }, bankBalance: 1250, bank: { balance: 1250, currency: 'credits' },
+    account: { username: 'playerx', displayName: 'Playerx' }, bankBalance: 1250, bank: { balance: 1250, currency: 'credits' },
     onlineCount: 7, unreadDm: 1, serverUrl: 'https://369tables.app', focus: 'tables',
     selected: { tables: 0, mygames: 0, dm: 0, players: 0, notices: 0 },
     waitingTables: [{ id: 't1', key: 'backgammon:t1', kind: 'backgammon', title: 'Friendly BG', seated: 1, capacity: 2, buyIn: 0, freePlay: true }],
@@ -191,16 +191,20 @@ test('theme cycle returns different SGR for Midnight vs Phosphor with NO_COLOR u
   }
 });
 
+// ---------------------------------------------------------------------------
+// BUILD RUN 5 — Backgammon cube render + d/a/x key controller tests (offline)
+// ---------------------------------------------------------------------------
 const { createBackgammonScreen, cubeLineText } = require('../tui/screens/backgammon.cjs');
 
 test('Backgammon Cube line renders value, owner, pending offer by whom in 80x24 and 50x16 ascii/noColor grids', () => {
   const base = bgFixture();
-
+  // default absent cube keys -> value 1 centered
   const plain = renderBackgammon({ game: base, statusLine: 'Ready' }, { cols: 80, rows: 24, ascii: true, noColor: true, theme: 'Midnight', env: {} });
   assertGrid(plain, 80, 24, 'bg cube default 80x24');
   assertAsciiOnly(plain, 'bg cube default 80x24');
   assert.ok(stripAnsi(plain).includes('Cube: 1 centered'));
 
+  // owned cube + pending offer
   const withCube = { ...base, cube: 2, cubeOwner: 1, doubleOffer: { by: 0, value: 4 } };
   for (const [cols, rows] of [[80, 24], [50, 16]]) {
     for (const variant of [{}, { ascii: true }, { noColor: true }]) {
@@ -260,11 +264,13 @@ test('Backgammon screen d/a/x keys call cube handles, surface exact server error
   assert.equal(typeof scr.acceptDouble, 'function');
   assert.equal(typeof scr.declineDouble, 'function');
 
+  // 1. d offer success
   await scr.handleKey({ name: 'char', ch: 'd' });
   assert.equal(handle.calls.double, 1);
   assert.ok(scr.state.statusLine.includes('Double offered'), scr.state.statusLine);
   assert.ok(scr.state.statusLine.includes('cube='), scr.state.statusLine);
 
+  // 2. d offer server 409 cannot_double surfaced verbatim in statusLine + rendered frame
   handle.replies.double = { ok: false, status: 409, error: 'cannot_double', raw: { ok: false, error: 'cannot_double' } };
   await scr.handleKey({ name: 'char', ch: 'd' });
   assert.equal(handle.calls.double, 2);
@@ -273,6 +279,7 @@ test('Backgammon screen d/a/x keys call cube handles, surface exact server error
   assertGrid(rendered, 80, 24, 'bg status error 80x24');
   assert.ok(stripAnsi(rendered).includes('Status: Double failed: cannot_double'));
 
+  // 3. a accept: error verbatim then success cube=2
   handle.replies.acceptDouble = { ok: false, status: 409, error: 'no_double_offer', raw: { ok: false, error: 'no_double_offer' } };
   await scr.handleKey({ name: 'char', ch: 'a' });
   assert.equal(handle.calls.acceptDouble, 1);
@@ -284,6 +291,7 @@ test('Backgammon screen d/a/x keys call cube handles, surface exact server error
   assert.equal(handle.calls.acceptDouble, 2);
   assert.ok(scr.state.statusLine.includes('Double accepted') && scr.state.statusLine.includes('cube=2'), scr.state.statusLine);
 
+  // 4. x decline: error verbatim then success finished winner offerer
   handle.replies.declineDouble = { ok: false, status: 409, error: 'no_double_offer', raw: { ok: false, error: 'no_double_offer' } };
   await scr.handleKey({ name: 'char', ch: 'x' });
   assert.equal(handle.calls.declineDouble, 1);
@@ -295,6 +303,7 @@ test('Backgammon screen d/a/x keys call cube handles, surface exact server error
   assert.equal(handle.calls.declineDouble, 2);
   assert.ok(scr.state.statusLine.includes('finished') && scr.state.statusLine.includes('winner=0'), scr.state.statusLine);
 
+  // 5. move input still types d/a/x literally and Esc cancels input first without calling cube
   handle.replies.double = null;
   await scr.handleKey({ name: 'char', ch: 'm' });
   assert.equal(scr.state.inputMode, 'move');
@@ -310,6 +319,7 @@ test('Backgammon screen d/a/x keys call cube handles, surface exact server error
   assert.equal(handle.calls.close, 0, 'first Esc only cancels input');
   assert.equal(lobbyCalls, 0);
 
+  // 6. chat input unaffected by d/a/x and roll r still rolls
   await scr.handleKey({ name: 'tab' });
   assert.equal(scr.state.inputMode, 'chat');
   await scr.handleKey({ name: 'char', ch: 'd' });
@@ -324,16 +334,21 @@ test('Backgammon screen d/a/x keys call cube handles, surface exact server error
   assert.equal(handle.calls.roll, 1);
   assert.ok(scr.state.statusLine.startsWith('Rolled!'), scr.state.statusLine);
 
+  // 7. second Esc (outside input) leaves to lobby
   await scr.handleKey({ name: 'esc' });
   assert.equal(handle.calls.close, 1);
   assert.equal(lobbyCalls, 1);
   assert.ok(renders > 0);
 });
 
+// ---------------------------------------------------------------------------
+// BUILD RUN 17 — Backgammon prototype-layout board (369tty.cjs board() visual spec)
+// ---------------------------------------------------------------------------
+
 test('Backgammon prototype full layout: row slots, headers, >/* labels, views, center, status, chat strip, keys (no undo)', () => {
   const fixtureState = () => ({
     ...FIXTURES.backgammon,
-    game: bgFixture(),
+    game: bgFixture(), // legal[0] = {from:7, to:4, die:3} -> point label 8 > prefix, point label 5 * prefix
     selectedMove: 0,
     inputMode: 'none',
     viewMode: 'checkers',
@@ -347,11 +362,13 @@ test('Backgammon prototype full layout: row slots, headers, >/* labels, views, c
   const plain = lines.map(l => stripAnsi(l));
   const s = stripAnsi(out);
 
+  // r1 title; no boxed board frame anymore.
   assert.ok(plain[0].includes('BACKGAMMON'), 'r1 title present');
   assert.ok(!plain.some(l => /[┌┐└┘]/.test(l)), 'no unicode box borders around board');
   assert.ok(!s.includes('Board (points'), 'obsolete boxed board title removed');
   assert.ok(!s.includes('Legal ('), 'no right-pane legal list below width 110');
 
+  // r2-r3 player headers like prototype line 89: tag + name + chips + Pips + Bar + Off + direction + < TURN.
   assert.ok(plain[1].startsWith(' X  '), `r2 seat0 tag X header: ${plain[1]}`);
   assert.ok(plain[1].includes('Pips ') && plain[1].includes('< TURN'), 'r2 header has Pips and < TURN');
   assert.ok(plain[1].includes('24 -> 1') && plain[1].includes('- chips'), 'r2 direction and neutral chip label when no real values');
@@ -361,6 +378,7 @@ test('Backgammon prototype full layout: row slots, headers, >/* labels, views, c
   const cellsOf = row => Array.from({ length: 13 }, (_, k) => row.slice(7 + k * 5, 7 + (k + 1) * 5).trim());
   assert.deepEqual(cellsOf(plain[3]), ['13', '14', '15', '16', '17', '18', 'BAR', '19', '20', '21', '22', '23', '24']);
 
+  // r16 label row mirrored 12-7 BAR 6-1 with >srcNum and *tgtNum for selected legal move.
   assert.deepEqual(cellsOf(plain[15]), ['12', '11', '10', '9', '>8', '7', 'BAR', '6', '*5', '4', '3', '2', '1']);
   assert.ok(plain[15].includes('>8') && plain[15].includes('*5'), 'label row has >srcNum and *tgtNum');
   assert.ok(out.includes('48;5;114'), 'selected label uses prototype green bg (palette idx 2 = 114)');
@@ -371,6 +389,7 @@ test('Backgammon prototype full layout: row slots, headers, >/* labels, views, c
   assert.equal(slotAt(plain[11], 4).trim(), '', 'h=4 (r12) blank on 3-stack');
   assert.equal(slotAt(plain[10], 4).trim(), '', 'h=5 (r11) blank on 3-stack');
 
+  // r10 center row, r17 status, r18-r22 chat strip, r23 keys footer.
   assert.ok(plain[9].includes('Dice') && plain[9].includes('> source') && plain[9].includes('* target'), `center row: ${plain[9]}`);
   assert.ok(plain[9].includes('Turn ') && plain[9].includes('no chip values'), 'center row Turn + no-values note');
   assert.ok(plain[16].includes('Move 1/'), `status Move i/n: ${plain[16]}`);
@@ -380,10 +399,12 @@ test('Backgammon prototype full layout: row slots, headers, >/* labels, views, c
   assert.ok(plain[22].includes('v:') && plain[22].includes('d/a/x') && plain[22].includes('u:refetch') && plain[22].includes('Tab') && plain[22].includes('Esc') && plain[22].includes('q:quit'), `keys footer: ${plain[22]}`);
   assert.ok(!/undo/i.test(s) && !plain[22].includes('U:'), 'no undo in footer (live server has none)');
 
+  // Chat input prompt has /120 counter; typing prompt replaces Tab hint.
   const typing = renderBackgammon({ ...fixtureState(), inputMode: 'chat', chatInput: 'gg wp' }, { cols: 80, rows: 24, noColor: true, env: {} });
   const typingLines = stripAnsi(typing).split('\n');
   assert.ok(typingLines.slice(17, 22).join('\n').includes('(5/120)'), 'chat input shows 120 counter');
 
+  // Status alternatives: BAR/OFF formatting, end turn, roll, win.
   const barLegal = { ...fixtureState(), game: { ...bgFixture(), legal: [{ from: 24, to: 4, die: 2 }, { from: 4, to: 24, die: 1 }] } };
   const barOut = stripAnsi(renderBackgammon(barLegal, { cols: 80, rows: 24, noColor: true, env: {} })).split('\n')[16];
   assert.ok(barOut.includes('BAR/5 (2)'), `BAR/5 format: ${barOut}`);
@@ -396,6 +417,7 @@ test('Backgammon prototype full layout: row slots, headers, >/* labels, views, c
   const winOut = stripAnsi(renderBackgammon({ ...fixtureState(), game: { ...bgFixture(), status: 'finished', winner: 0 } }, { cols: 80, rows: 24, noColor: true, env: {} }));
   assert.ok(winOut.includes('Alice wins!'), 'win text when finished');
 
+  // Width >= 110 alone enables right pane.
   const wide = stripAnsi(renderBackgammon(fixtureState(), { cols: 120, rows: 30, noColor: true, env: {} }));
   assert.ok(wide.includes('Legal ('), 'right pane shown at width >= 110');
   const w100 = stripAnsi(renderBackgammon(fixtureState(), { cols: 100, rows: 30, noColor: true, env: {} }));
@@ -413,6 +435,7 @@ test('Backgammon prototype VALUES (X5K/O1K + real denominations) and COUNTS (Xx5
   assert.ok(vPlain.includes('(no chip values)'), 'no-values note in center row when values absent');
   assert.ok(!vPlain.includes('X5K') && !vPlain.includes('O1K'), 'no invented 5K/1K values in fallback');
 
+  // Real denominations from state (checkerValues) replace cosmetic labels via deriveBgValues.
   const realState = { ...baseState, viewMode: 'values', game: { ...bgFixture(), checkerValues: [2000, 500] } };
   const rOut = renderBackgammon(realState, { cols: 80, rows: 24, theme: 'Midnight', env: {} });
   const rPlain = stripAnsi(rOut);
@@ -424,6 +447,7 @@ test('Backgammon prototype VALUES (X5K/O1K + real denominations) and COUNTS (Xx5
   const cPlain = stripAnsi(cOut);
   assert.ok(cPlain.includes('Xx5') && /Xx\d/.test(cPlain), `COUNTS contains Xx5 / XxN: ${cPlain.split('\n')[14]}`);
 
+  // h==5 && n>5 cap shows tag+'x'+N in checkers & values modes (stack of 6 on point 14, board index 13).
   const b6 = new Array(24).fill(0);
   b6[13] = 6; b6[2] = -7;
   const g6 = { ...bgFixture(), board: b6, bar: [0, 0], legal: [] };
@@ -432,7 +456,7 @@ test('Backgammon prototype VALUES (X5K/O1K + real denominations) and COUNTS (Xx5
     assert.ok(o6.includes('Xx6'), `${vm} h=5 cap Xx6 present`);
     assert.ok(o6.includes('Ox7'), `${vm} h=5 cap Ox7 present`);
   }
-
+  // ascii checkers cells are (X)/(O) and pure ASCII; unicode checkers use prototype ● X / ○ O cells.
   const ckAscii = stripAnsi(renderBackgammon({ ...baseState, viewMode: 'checkers' }, { cols: 80, rows: 24, ascii: true, env: {} }));
   assert.ok(ckAscii.includes('(X)') && ckAscii.includes('(O)'), 'ascii (X)/(O) cells present');
   assertAsciiOnly(ckAscii, 'ascii checkers board');
@@ -476,6 +500,7 @@ test('Backgammon prototype exact grids at 80x24, 100x30, 76x22, 64x20, 50x16 + c
     }
   }
 
+  // noColor still keeps >/* prefixes on label row and chat prompt/strip structure intact.
   const nc = renderBackgammon({ ...FIXTURES.backgammon, game: bgFixture(), selectedMove: 0, viewMode: 'checkers', chat: { messages: [{ name: 'Bot', text: 'hi' }] } }, { cols: 64, rows: 20, noColor: true, env: {} });
   const ncPlain = stripAnsi(nc);
   assert.ok(!nc.includes('\x1b'), '64x20 noColor zero SGR');
@@ -484,6 +509,7 @@ test('Backgammon prototype exact grids at 80x24, 100x30, 76x22, 64x20, 50x16 + c
   const ncEnv = renderBackgammon({ ...FIXTURES.backgammon, game: bgFixture(), selectedMove: 0 }, { cols: 80, rows: 24, env: { NO_COLOR: '1' } });
   assert.ok(!ncEnv.includes('\x1b'), 'env NO_COLOR=1 respected with zero SGR');
 
+  // Compact renderer unchanged below 62x20 thresholds.
   const comp = renderBackgammon({ ...FIXTURES.backgammon, game: bgFixture() }, { cols: 50, rows: 16, noColor: true, env: {} });
   assertGrid(comp, 50, 16, 'compact 50x16');
   assert.ok(stripAnsi(comp).includes('Backgammon (compact)'), '50x16 uses unchanged compact renderer');
@@ -493,6 +519,7 @@ test('Backgammon prototype exact grids at 80x24, 100x30, 76x22, 64x20, 50x16 + c
   assert.ok(!stripAnsi(fullBoundary).includes('Backgammon (compact)'), '62x20 enters prototype full renderer');
   assertGrid(fullBoundary, 62, 20, 'full boundary 62x20');
 
+  // Cube preview still overlays board when open in prototype full mode.
   const prevGame = {
     ...bgFixture(),
     cubeRules: { limit: 4, first: 'opening', funds: 'partial', timeout: 'cancel', seconds: 30, pause: 60, minimum: 1, unit: 'chips' },
@@ -510,6 +537,9 @@ test('Backgammon prototype exact grids at 80x24, 100x30, 76x22, 64x20, 50x16 + c
   }
 });
 
+// ---------------------------------------------------------------------------
+// Stage 9 (BUILD RUN 7b) — Chess board enlargement, piece icons & target markers
+// ---------------------------------------------------------------------------
 const CHESS_GLYPH_RE = /[\u2654-\u265f]/;
 const { createChessScreen } = require('../tui/screens/chess.cjs');
 
@@ -553,7 +583,7 @@ test('Chess full 80x24 board box >=44 wide and >=14 rows tall, 5-wide cells, 2-l
 
     const s = stripAnsi(out);
     for (const g of ['♜', '♖', '♔', '♚']) assert.ok(s.includes(g), `default mode contains unicode glyph ${g}`);
-
+    // Rank 8 glyph line: topIdx + 2; check 5-column pitch between consecutive piece glyphs.
     const rank8 = box.plainLines[box.topIdx + 2];
     const firstGlyphCol = rank8.indexOf('♜');
     assert.ok(firstGlyphCol > 0, 'rank 8 black rook glyph present');
@@ -566,7 +596,7 @@ test('Chess full 80x24 board box >=44 wide and >=14 rows tall, 5-wide cells, 2-l
       pos = idx + 1;
     }
     assert.deepEqual(cols.map((c, i) => i === 0 ? 0 : c - cols[i - 1]), [0, 5, 5, 5, 5, 5, 5, 5], 'glyph centers spaced 5 visible cols apart');
-
+    // Subline directly below rank 8 carries piece letters K/Q/R/B/N/P by color (black back rank lowercase).
     const sub8 = box.plainLines[box.topIdx + 3];
     for (const ch of ['r', 'n', 'b', 'q', 'k']) assert.ok(sub8.includes(ch), `subline has letter ${ch}`);
     const sub1 = box.plainLines[box.botIdx - 2];
@@ -588,9 +618,11 @@ test('Chess ascii opt uses letters only with zero unicode chess glyphs; compact 
     }
   }
 
+  // Full ascii still has 5-wide cells and 2-line sublines at 80x24.
   const fullAscii = measureLeftBoardBox(renderChess(chessStateFixture(), { cols: 80, rows: 24, ascii: true, env: {} }), true);
   assert.ok(fullAscii.width >= 44 && fullAscii.height >= 14);
 
+  // Compact default: unicode glyphs in 3-char [glyph] cells (no forced ASCII).
   const comp = renderChess(chessStateFixture(), { cols: 50, rows: 16, env: {} });
   assertGrid(comp, 50, 16, 'compact default 50x16');
   const compPlain = stripAnsi(comp);
@@ -606,12 +638,12 @@ test('Chess ascii opt uses letters only with zero unicode chess glyphs; compact 
 test('Chess legal-target markers distinguish quiet, capture, cursor brackets and selected reverse', () => {
   const g = chessFixture();
   g.board = g.board.map(r => r.map(c => (c ? { ...c } : null)));
-  g.board[4][5] = { type: 'n', color: 'b' };
+  g.board[4][5] = { type: 'n', color: 'b' }; // black knight on f4 -> capture target for e2 pawn fixture
   g.legal = [
     { from: 'e2', to: 'e3' }, { from: 'e2', to: 'e4' }, { from: 'e2', to: 'f4' },
     { from: 'a2', to: 'a3' },
   ];
-
+  // Cursor on a2 (dr 6, dc 0), selected e2 -> e3 (quiet), e4 (quiet), f4 (capture) marked.
   const st = chessStateFixture({ game: g, cursor: { dr: 6, dc: 0 }, selected: 'e2' });
   for (const variant of [{}, { noColor: true }, { ascii: true }, { ascii: true, noColor: true }]) {
     const out = renderChess(st, { cols: 80, rows: 24, theme: 'Midnight', env: {}, ...variant });
@@ -627,7 +659,7 @@ test('Chess legal-target markers distinguish quiet, capture, cursor brackets and
     assert.ok(s.includes('Legal from e2'), 'right column shows legal-from-selected box');
     if (!variant.ascii && !variant.noColor) assert.ok(out.includes('\x1b[7m'), 'selected square uses reverse video in color mode');
   }
-
+  // Cursor standing on a legal target still leaves other targets marked and grid exact.
   const onTarget = renderChess(chessStateFixture({ game: g, cursor: { dr: 5, dc: 4 }, selected: 'e2' }), { cols: 76, rows: 22, noColor: true, env: {} });
   assertGrid(onTarget, 76, 22, 'cursor on target 76x22');
   assert.ok(stripAnsi(onTarget).includes('( . )') || stripAnsi(onTarget).includes('(   )'));
@@ -658,7 +690,7 @@ test('Chess exact grid at all tested sizes (full 76x22..120x40 and compact small
       }
     }
   }
-
+  // 76x22 full mode retains 5-wide cell pitch on rank glyph line.
   const b22 = measureLeftBoardBox(renderChess(chessStateFixture(), { cols: 76, rows: 22, env: {} }), false);
   const r8 = b22.plainLines[b22.topIdx + 2];
   const firstRook = r8.indexOf('♜');
@@ -722,6 +754,10 @@ test('Chess controller cursor/selection/flip/input/chat/Esc behavior unchanged (
   }
 });
 
+// ---------------- Stratego (Stage 14 Run 13c) — REAL server view/store shape fixtures ----------------
+// Shared builder's top-level view keys & board cell keys are cross-asserted against a live staging GET in
+// test/stratego-staging.test.cjs (subtest 3). Positions are invented; NO chess {color:'w'} shape.
+
 const { buildStrategoRealShapeFixture, strategoRealCell } = require('./helpers/stratego-real-shape-fixture.cjs');
 function strategoActiveFixture() { return buildStrategoRealShapeFixture({ setup: false, seat: 0 }); }
 function strategoSetupFixture(seat = 0) { return buildStrategoRealShapeFixture({ setup: true, seat }); }
@@ -762,12 +798,14 @@ test('Stratego real-shape view fixture: own glyphs/letters, hidden enemy ?, lake
   for (const lake of LAKES) assert.equal(g.board[lake], null, `lake ${lake} is null in real board`);
   assert.equal(LAKES.length, 8);
 
+  // Full 80x24 and 100x30, unicode & ascii.
   for (const [cols, rows] of [[80, 24], [100, 30]]) {
     for (const variant of [{}, { ascii: true }]) {
       const out = renderStratego({ game: g, cursor: 87, selected: 84, statusLine: 'real shape' }, { cols, rows, env: {}, noColor: true, ...variant });
       assertGrid(out, cols, rows, `stratego ${cols}x${rows} ${JSON.stringify(variant)}`);
       if (variant.ascii) assertAsciiOnly(out, `stratego ascii ${cols}x${rows}`);
 
+      // Own pieces at 84/90/94 (+ real Flag at 93): glyphs and subline letters both present.
       const c84 = strategoFullCell(out, 84);
       assert.equal(c84.glyphCh, variant.ascii ? 'T' : '○', 'own 84 Scout glyph visible (not empty / not ?)');
       assert.equal(c84.subCh, 'T', 'own 84 Scout letter T on subline');
@@ -780,18 +818,21 @@ test('Stratego real-shape view fixture: own glyphs/letters, hidden enemy ?, lake
       assert.equal(c93.glyphCh, variant.ascii ? 'F' : '⚑', 'own 93 Flag glyph visible');
       assert.equal(c93.subCh, 'F', 'own 93 Flag letter F');
 
+      // Enemy unrevealed pieces: uniform ? glyph and blank subline (no rank letter leaked).
       for (const idx of [4, 14, 24, 35]) {
         const c = strategoFullCell(out, idx);
         assert.equal(c.glyph, '  ?  ', `unrevealed enemy ${idx} renders ?`);
         assert.equal(c.sub, '     ', `unrevealed enemy ${idx} subline has no type letter`);
       }
 
+      // Lakes render water tiles at all 8 real lake indices.
       for (const lake of LAKES) {
         const c = strategoFullCell(out, lake);
         assert.equal(c.glyphCh, variant.ascii ? '~' : '≈', `lake ${lake} water glyph`);
         assert.equal(c.sub, '     ', `lake ${lake} blank subline`);
       }
 
+      // Legal target markers: quiet ( ) vs attack * * vs cursor [ ] vs non-legal square (no wrapper).
       const q = strategoFullCell(out, 83);
       const atk = strategoFullCell(out, 85);
       assert.equal(q.glyph, '( . )', 'quiet legal target 83 uses ( ) around empty square');
@@ -802,6 +843,7 @@ test('Stratego real-shape view fixture: own glyphs/letters, hidden enemy ?, lake
       const nonLegal = strategoFullCell(out, 86);
       assert.ok(nonLegal.glyph[0] === ' ' && nonLegal.glyph[4] === ' ', 'non-legal adjacent 86 has no target marker');
 
+      // Piece counts in right info box match exact real board counts (no own:0 and no 2-digit foe truncation).
       const expected = countPieces(g);
       assert.ok(expected.own > 0 && expected.enemy > 0);
       const infoLine = stripAnsi(out).split('\n').find(l => /own:\d+ foe:\d+/.test(l)) || '';
@@ -813,6 +855,7 @@ test('Stratego real-shape view fixture: own glyphs/letters, hidden enemy ?, lake
     }
   }
 
+  // Colored render emits SGR when env clean and still preserves markers once ANSI stripped.
   const savedNoColor = process.env.NO_COLOR;
   delete process.env.NO_COLOR;
   try {
@@ -823,6 +866,7 @@ test('Stratego real-shape view fixture: own glyphs/letters, hidden enemy ?, lake
     if (savedNoColor !== undefined) process.env.NO_COLOR = savedNoColor;
   }
 
+  // Without selection, no target markers are drawn even for squares in view.legal.
   const noSel = renderStratego({ game: g, cursor: 87, selected: null }, { cols: 80, rows: 24, ascii: true, noColor: true, env: {} });
   assert.ok(strategoFullCell(noSel, 83).glyph[0] !== '(');
   assert.ok(strategoFullCell(noSel, 85).glyph[0] !== '*');
@@ -831,7 +875,7 @@ test('Stratego real-shape view fixture: own glyphs/letters, hidden enemy ?, lake
 test('Stratego hidden-info guard + compact grids (64x20, 50x16) on real cell shape', () => {
   assert.equal(cellDisplayType({ id: '1:4', c: 1, t: null, revealed: false, moved: false }, 0), null);
   assert.equal(cellHiddenInfo({ id: '1:4', c: 1, t: null, revealed: false, moved: false }, 0), true);
-
+  // Defense in depth: revealed===false suppresses t even if a caller handed a non-null t; own ignores revealed flag.
   assert.equal(cellDisplayType({ id: '1:4', c: 1, t: '10', revealed: false, moved: false }, 0), null);
   assert.equal(cellDisplayType(strategoRealCell(0, '2', 84, false), 0), '2');
   assert.equal(rankLetterSafe('F'), 'F');
@@ -889,14 +933,14 @@ test('Stratego full/compact breakpoints never clip board rows or columns (71x24,
       assertAsciiOnly(out, `boundary ${cols}x${rows}`);
     }
   }
-
+  // Full breakpoint 72x24 active renders all 10 ranks including rank 1 glyph+subline and column J file letter.
   const f72 = renderStratego({ game: active, cursor: 87, selected: 84 }, { cols: 72, rows: 24, ascii: true, noColor: true, env: {} });
   const lines72 = stripAnsi(f72).split('\n');
   assert.equal(lines72.length, 24);
-  const lastGlyph = strategoFullCell(f72, 90);
+  const lastGlyph = strategoFullCell(f72, 90); // row 9 (rank 1) col A
   assert.equal(lastGlyph.glyphCh, 'B', '72x24 full renders rank 1 back-rank Bomb glyph at 90 (not clipped by box slice)');
   assert.ok(lines72[1].includes('J'), '72x24 full file header includes J');
-
+  // Setup 80x24 full keeps manual-placement and non-auto-win disclosures intact.
   const s80 = renderStratego({ game: strategoSetupFixture(0) }, { cols: 80, rows: 24, ascii: true, noColor: true, env: {} });
   assert.ok(s80.includes('Manual placement: NOT implemented') && s80.includes('NOT an auto-win claim'), '80x24 full setup keeps all disclosures');
 });
@@ -931,6 +975,7 @@ test('Stratego controller parses real store cells {c,t,revealed} for select/move
     assert.deepEqual(moved, [{ from: 84, to: 85, gameId: gActive.id }], 'move sent integer from/to from view.legal');
     assert.equal(scr.state.selected, null);
 
+    // Re-select 84 on fresh legal view then try non-legal target: 0 additional move calls.
     handle.store.game = gActive;
     scr.state.game = gActive;
     scr.state.cursor = 84;

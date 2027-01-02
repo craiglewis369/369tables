@@ -1488,9 +1488,7 @@ function createBackend(opts = {}) {
     },
 
     openBackgammon({ connectPush = true } = {}) {
-      const h = isStaging
-        ? makeStagingGameHandle('backgammon', backend, new BackgammonClient({ baseUrl: STAGING_ORIGIN, core: core, reconnect: false }))
-        : makeRestGameHandle('backgammon', backend);
+      const h = makeStagingGameHandle('backgammon', backend, new BackgammonClient({ baseUrl: origin, allowLive: true, core: core, reconnect: false }));
       h.defaultConnectPush = connectPush;
       openGames.add(h);
       const origClose = h.close.bind(h);
@@ -1502,9 +1500,7 @@ function createBackend(opts = {}) {
     },
 
     openChess({ connectPush = true } = {}) {
-      const h = isStaging
-        ? makeStagingGameHandle('chess', backend, new ChessClient({ baseUrl: STAGING_ORIGIN, core: core, reconnect: false }))
-        : makeRestGameHandle('chess', backend);
+      const h = makeStagingGameHandle('chess', backend, new ChessClient({ baseUrl: origin, allowLive: true, core: core, reconnect: false }));
       h.defaultConnectPush = connectPush;
       openGames.add(h);
       const origClose = h.close.bind(h);
@@ -1516,9 +1512,8 @@ function createBackend(opts = {}) {
     },
 
     openChessMulti({ connectPush = true } = {}) {
-      if (!isStaging) return makeChessMultiStagingOnlyHandle(origin);
       const client = new ChessMultiClient({
-        baseUrl: STAGING_ORIGIN,
+        baseUrl: origin,
         transport: backend.transport,
         session: backend.session,
         reconnect: false,
@@ -1549,8 +1544,7 @@ function createBackend(opts = {}) {
     },
 
     openBlackjack({ connectPush = true, client = null } = {}) {
-      if (!isStaging && !client) return makeBlackjackStagingOnlyHandle(origin);
-      const c = client || new BlackjackClient({ baseUrl: STAGING_ORIGIN, transport: backend.transport, session: backend.session, reconnect: false });
+      const c = client || new BlackjackClient({ baseUrl: origin, transport: backend.transport, session: backend.session, reconnect: false });
       const h = makeBlackjackHandle(backend, c, { ownsClient: Boolean(client ? false : true), connectPush });
       h.defaultConnectPush = connectPush;
       openGames.add(h);

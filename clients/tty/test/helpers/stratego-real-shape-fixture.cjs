@@ -1,4 +1,9 @@
 'use strict';
+// Shared sanitized REAL-shape Stratego view fixture for tui-render.test.cjs and stratego-staging.test.cjs.
+// Structure (top-level view keys, cell keys/types, player/legal shapes) copied from authoritative loopback staging
+// GET /api/369tables/stratego/:id captured in Run 13c (see test-results/stratego-staging.json realViewShape and build note).
+// Board positions and string id values are INVENTED for render assertions; NO chess {color:'w'}/{type} board cells.
+// Importing this module touches 0 sockets, timers, or files.
 
 const { DEFAULT_ARMY, TYPES, homeIndices } = require('../../stratego-core.cjs');
 
@@ -15,6 +20,8 @@ function buildStrategoRealShapeFixture(opts = {}) {
   const home1 = homeIndices(1);
   home1.forEach((sq) => { board[sq] = strategoRealCell(1, null, sq, false, false); });
 
+  // Invented positions for targeted assertions: 84 own Scout adjacent to 83 empty quiet target and 85 revealed foe;
+  // 90 & 94 own Bombs (Ember probe indices with real shape); 93 real preset Flag square D1.
   board[83] = null;
   board[84] = strategoRealCell(0, '2', 84, false, false);
   board[85] = strategoRealCell(1, '7', 85, true, false);
@@ -25,6 +32,7 @@ function buildStrategoRealShapeFixture(opts = {}) {
   const values = {};
   for (const [k, v] of Object.entries(TYPES)) values[k] = Number(v.value);
 
+  // Real players array is ordered by seat: players[0].c === 0, players[1].c === 1.
   const players = [
     {
       name: 'PlayerZero',

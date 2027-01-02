@@ -1,4 +1,8 @@
 'use strict';
+// Offline unit tests for BlackjackClient core (BUILD RUN 16a Stage 17 Part 1).
+// ZERO sockets, ZERO staging contact, ZERO real network: stateful fake Blackjack transport + fake ledger/push/flags only.
+// Fake transport mirrors blackjack-server.js bare-view envelopes, hidden-dealer rule, version increment per op,
+// exact insist() human error strings, and settle factors; table-chat fake mirrors casino-chat504.js/table-chat.js.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -31,6 +35,7 @@ const ME = 'acctUnitA';
 const OTHER = 'acctUnitB';
 const TOKEN = 'tok_blackjack_unit_1';
 
+// Card builder: rank index 0=A, 1=2 .. 9=10, 10=J, 11=Q, 12=K; suit 0=S, 1=H, 2=D, 3=C (SHDC).
 function C(rankIdx, suitIdx = 0) {
   return suitIdx * 13 + rankIdx;
 }
@@ -39,6 +44,7 @@ function clone(v) {
   return v === undefined ? undefined : JSON.parse(JSON.stringify(v));
 }
 
+// Exact copy of blackjack-server.js `total` for independent fixture/settle computation.
 function srvTotal(cards) {
   let sum = 0, aces = 0;
   for (const c of cards) { const rank = c % 13; sum += Math.min(rank + 1, 10); if (!rank) aces++; }
@@ -57,7 +63,7 @@ function makeFakeLedger() {
     em.seq += 1;
     const entry = { key, bound: true, boundToken: TOKEN, boundEpoch: 1, lastSeq: em.seq, path: opts.path };
     em.entries.set(key, entry);
-
+    // Real BindingLedger returns game: null for bare blackjack views and {me,admin,tables} lobby payloads.
     return { key, status: 200, verified: true, bound: true, seq: entry.lastSeq, tag: 'tag_' + key, token: TOKEN, epoch: 1, game: null };
   };
   em.rebind = async (opts = {}) => {
@@ -116,6 +122,7 @@ function makeFakePush() {
   return em;
 }
 
+// Stateful offline fake Blackjack server + transport (bare views, no ok wrapper, no {game} wrapper).
 function makeFakeTransport(opts = {}) {
   const calls = { gets: [], posts: [] };
   const games = new Map();
@@ -309,7 +316,7 @@ function makeFakeTransport(opts = {}) {
     if (!g) return jsonRes(409, { error: 'Table unavailable' });
     try {
       runOp(g, server.me, body || {});
-      return jsonRes(200, view(g));
+      return jsonRes(200, view(g)); // BARE view, no ok wrapper, no {game} wrapper
     } catch (e) {
       return jsonRes(e.status || 500, { error: e.message });
     }
@@ -359,7 +366,7 @@ function makeFakeTransport(opts = {}) {
       if (m) {
         const g = games.get(m[1]);
         if (!g) return jsonRes(409, { error: 'Table unavailable' });
-        return jsonRes(200, view(g));
+        return jsonRes(200, view(g)); // BARE view on GET /:id
       }
       return jsonRes(404, { error: 'not_found' });
     },
@@ -377,7 +384,7 @@ function makeFakeTransport(opts = {}) {
           return jsonRes(q.status, q.json);
         }
         const g = createGame(body || {});
-        return jsonRes(200, view(g));
+        return jsonRes(200, view(g)); // BARE view on create
       }
       const chatMatch = /^\/api\/369tables\/blackjack\/([^/]+)\/chat$/.exec(path);
       if (chatMatch) {
@@ -428,6 +435,10 @@ function postsOf(transport, path) {
   return transport.calls.posts.filter(p => p.path === path);
 }
 
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
 test('module import + pure helpers + client construction open 0 sockets', () => {
   const origConnect = net.Socket.prototype.connect;
   let socketConnects = 0;
@@ -463,10 +474,12 @@ test('inheritance, gamePath/gameKey/lobby bind keys, constructor staging guards,
   const { client } = makeClient();
   assert.equal(client.gamePath('t1'), '/api/369tables/blackjack/t1');
   assert.equal(client.gameKey('t1'), 'blackjack:t1');
-  assert.throws(() => new BlackjackClient({ baseUrl: 'https://369tables.app' }), /staging-only/);
+  assert.throws(() => new BlackjackClient({ baseUrl: 'https://369tables.app' }), /origin policy/);
   const badTransport = makeFakeTransport();
   badTransport.baseUrl = 'http://127.0.0.1:3700';
-  assert.throws(() => new BlackjackClient({ transport: badTransport }), /transport guard/);
+  // Loopback-to-loopback mismatch is tolerated by the origin policy (all local); requests follow the transport.
+  const mismatchOk = new BlackjackClient({ transport: badTransport });
+  assert.equal(mismatchOk.transport.baseUrl, 'http://127.0.0.1:3700');
 
   const prePosts = client.transport.calls.posts.length;
   const r1 = await client.resign();
@@ -482,10 +495,10 @@ test('inheritance, gamePath/gameKey/lobby bind keys, constructor staging guards,
 
 test('card helpers: cardRank, cardSuit, cardLabel (unicode/ascii SHDC), handTotal soft/hard, isBlackjack', () => {
   assert.equal(cardRank(0), 0);
-  assert.equal(cardRank(C(9, 0)), 9);
-  assert.equal(cardRank(C(10, 2)), 10);
-  assert.equal(cardRank(C(11, 3)), 11);
-  assert.equal(cardRank(C(12, 1)), 12);
+  assert.equal(cardRank(C(9, 0)), 9); // 10
+  assert.equal(cardRank(C(10, 2)), 10); // J
+  assert.equal(cardRank(C(11, 3)), 11); // Q
+  assert.equal(cardRank(C(12, 1)), 12); // K
   assert.equal(cardRank(null), null);
   assert.equal(cardRank(52), null);
   assert.equal(cardRank(-1), null);
@@ -516,6 +529,7 @@ test('card helpers: cardRank, cardSuit, cardLabel (unicode/ascii SHDC), handTota
   assert.equal(cardLabel(C(12, 3), { ascii: true }), 'KC');
   assert.equal(cardLabel(null), null, 'hidden dealer hole card label is null');
 
+  // Soft / hard ace cases
   assert.equal(handTotal([]), 0);
   assert.equal(handTotal([C(0, 0)]), 11, 'lone ace is soft 11');
   assert.equal(handTotal([C(0, 0), C(5, 1)]), 17, 'A+6 = soft 17');
@@ -577,6 +591,7 @@ test('list binds blackjack: and returns {me,admin,tables}; create returns BARE v
   assert.ok(ledger.binds.some(b => b.key === 'blackjack:' + c.gameId), 'create bound blackjack:<id> via inherited bind');
   assert.equal(client.gameKey(), 'blackjack:' + c.gameId);
 
+  // list now shows lobby summary shape
   const l1 = await client.list({ bind: false });
   assert.equal(l1.tables.length, 1);
   assert.deepEqual(Object.keys(l1.tables[0]).sort(), ['bots', 'canClose', 'count', 'id', 'mine', 'name', 'phase', 'places', 'version'].sort());
@@ -590,6 +605,7 @@ test('full fake flow: open/bind -> join -> buyin -> bet/clearBet -> deal (dealer
   const id = c.gameId;
   const gPath = client.gamePath(id);
 
+  // open() wraps inherited bind + getState on bare view
   const fresh = makeClient({ transport, ledger });
   const o = await fresh.client.open(id);
   assert.equal(o.ok, true);
@@ -599,6 +615,7 @@ test('full fake flow: open/bind -> join -> buyin -> bet/clearBet -> deal (dealer
   assert.ok(ledger.binds.some(b => b.key === 'blackjack:' + id));
   await fresh.client.dispose();
 
+  // join({seat: 2})
   const j = await client.join({ seat: 2 });
   assert.equal(j.ok, true, JSON.stringify(j));
   assert.equal(j.game.seats[2].id, ME);
@@ -608,12 +625,14 @@ test('full fake flow: open/bind -> join -> buyin -> bet/clearBet -> deal (dealer
   assert.equal(lastJoinPost.path, gPath, 'POST goes to /:id, not /:id/join');
   assert.deepEqual(lastJoinPost.body, { version: 1, op: 'join', seat: 2 });
 
+  // buyin(100)
   const b = await client.buyin(100);
   assert.equal(b.ok, true);
   assert.equal(b.game.seats[2].session.rack, 100);
   assert.deepEqual(transport.calls.posts.at(-1).body, { version: 2, op: 'buyin', amount: 100 });
   assert.equal(transport.calls.posts.at(-1).path, gPath);
 
+  // bet(10) -> rack untouched until deal; clearBet -> bet 0; bet(10) again
   const bt = await client.bet(10);
   assert.equal(bt.ok, true);
   assert.equal(bt.game.seats[2].bet, 10);
@@ -627,6 +646,7 @@ test('full fake flow: open/bind -> join -> buyin -> bet/clearBet -> deal (dealer
 
   assert.equal((await client.bet(10)).ok, true);
 
+  // Deal: player 10♠ + 5♥ = 15; dealer K♣ (upCard) + 7♦ (hole); hit card 2♠ -> player 17; stand -> dealer 17 -> Push
   const tenS = C(9, 0), fiveH = C(4, 1), kC = C(12, 3), sevenD = C(6, 2), twoS = C(1, 0);
   transport.server.setCards(id, [tenS, kC, fiveH, sevenD, twoS]);
   const d = await client.deal();
@@ -646,6 +666,7 @@ test('full fake flow: open/bind -> join -> buyin -> bet/clearBet -> deal (dealer
   assert.equal(d.game.seats[2].session.rack, 90, 'bet debited from rack on deal');
   assert.equal(d.game.seats[2].bet, 10);
 
+  // bindingStatus deadline awareness
   const bs = client.bindingStatus();
   assert.equal(bs.expiresAt, d.game.deadline);
   assert.equal(bs.deadline, d.game.deadline);
@@ -655,6 +676,7 @@ test('full fake flow: open/bind -> join -> buyin -> bet/clearBet -> deal (dealer
   assert.equal(bs.myTurn, true);
   assert.equal(client.isMyTurn(), true);
 
+  // hit -> 15 + 2 = 17, still my turn
   const h = await client.hit();
   assert.equal(h.ok, true);
   assert.equal(h.phase, 'playing');
@@ -665,6 +687,7 @@ test('full fake flow: open/bind -> join -> buyin -> bet/clearBet -> deal (dealer
   assert.equal(h.turn, ME);
   assert.deepEqual(Object.keys(transport.calls.posts.at(-1).body).sort(), ['op', 'version'], 'hit body is exactly {version, op}');
 
+  // stand -> dealer K+7 = 17 vs player 17 -> Push, returned = bet*1 = 10, rack back to 100
   const s = await client.stand();
   assert.equal(s.ok, true, JSON.stringify(s));
   assert.equal(s.phase, 'settled');
@@ -679,11 +702,13 @@ test('full fake flow: open/bind -> join -> buyin -> bet/clearBet -> deal (dealer
   assert.equal(s.game.seats[2].session.pushes, 1);
   assert.equal(client.bindingStatus().expiresAt, null, 'expiresAt null once settled');
 
+  // Between hands includes phase 'settled': bet works without phase returning to 'betting'
   const nextBet = await client.bet(20);
   assert.equal(nextBet.ok, true, 'betting allowed in phase settled (between hands)');
   assert.equal(nextBet.phase, 'settled');
   assert.equal(nextBet.game.seats[2].bet, 20);
 
+  // chat op in-band (<=400, seated only) while between hands
   const cm = await client.chat('nice table');
   assert.equal(cm.ok, true);
   const inlineChat = cm.game.chat.at(-1);
@@ -692,17 +717,20 @@ test('full fake flow: open/bind -> join -> buyin -> bet/clearBet -> deal (dealer
   assert.equal(typeof inlineChat.at, 'number');
   assert.equal(cm.game.chat.at(-1).text, 'nice table');
 
+  // leave between hands -> rack cashed out, seat cleared
   const lv = await client.leave();
   assert.equal(lv.ok, true, JSON.stringify(lv));
   assert.equal(lv.game.seats[2], null);
   assert.deepEqual(transport.calls.posts.at(-1).body.op, 'leave');
 
+  // close table as owner (via close() no-arg overload) -> phase closed
   const clRes = await client.close();
   assert.equal(clRes.ok, true, JSON.stringify(clRes));
   assert.equal(clRes.phase, 'closed');
   assert.equal(client.store.game.phase, 'closed');
   assert.deepEqual(transport.calls.posts.at(-1).body, { version: clRes.versionBefore, op: 'close' });
 
+  // Table ops after closed -> local table_closed with 0 POSTs
   const beforePosts = transport.calls.posts.length;
   const afterCloseBet = await client.bet(10, { gameId: id });
   assert.equal(afterCloseBet.ok, false);
@@ -720,6 +748,7 @@ test('immediate-settle deal Blackjack (2.5x) plus Win and Loss result factors', 
   await client.join({ seat: 0 });
   await client.buyin(200);
 
+  // Round 1: deal player A+K natural vs dealer 10+8=18 -> immediate settle, Blackjack, factor 2.5, returned 25 on bet 10
   assert.equal((await client.bet(10)).ok, true);
   transport.server.setCards(id, [C(0, 0), C(9, 2), C(12, 1), C(7, 3)]);
   const r1 = await client.deal();
@@ -735,6 +764,7 @@ test('immediate-settle deal Blackjack (2.5x) plus Win and Loss result factors', 
   assert.equal(r1.game.seats[0].session.rack, 200 - 10 + 25);
   assert.equal(r1.game.seats[0].session.wins, 1);
 
+  // Round 2: player 10+9=19 stands, dealer 10+6=16 draws K -> bust 26 -> Win factor 2, returned 20 on bet 10
   assert.equal((await client.bet(10)).ok, true);
   transport.server.setCards(id, [C(9, 0), C(9, 2), C(8, 1), C(5, 3), C(12, 0)]);
   const d2 = await client.deal();
@@ -747,6 +777,7 @@ test('immediate-settle deal Blackjack (2.5x) plus Win and Loss result factors', 
   assert.equal(r2.game.dealer.reduce((a, x) => a + x, 0) > 0, true);
   assert.equal(srvTotal(r2.game.dealer), 26, 'dealer busted drawing K');
 
+  // Round 3: player 10+7=17 stands, dealer 10+8=18 -> Loss factor 0, returned 0
   assert.equal((await client.bet(10)).ok, true);
   transport.server.setCards(id, [C(9, 3), C(9, 1), C(6, 0), C(7, 2)]);
   await client.deal();
@@ -765,6 +796,7 @@ test('double (2 cards, doubles bet, one card) and split (matching ranks, 4-hand 
   await client.join({ seat: 1 });
   await client.buyin(300);
 
+  // Double happy path: player 10+6=16, dealer 9+7=16; double draws 4 -> player 20; dealer draws K -> bust
   await client.bet(10);
   transport.server.setCards(id, [C(9, 0), C(8, 2), C(5, 1), C(6, 3), C(3, 0), C(12, 2)]);
   const d = await client.deal();
@@ -780,9 +812,10 @@ test('double (2 cards, doubles bet, one card) and split (matching ranks, 4-hand 
   assert.equal(hd.returned, 40);
   assert.equal(db.game.seats[1].session.rack, 300 - 10 - 10 + 40);
 
+  // Split non-aces matching 8s -> 2 hands, still playing on hand 0, my turn
   await client.bet(10);
   transport.server.setCards(id, [C(7, 0), C(10, 2), C(7, 1), C(8, 3), C(2, 0), C(9, 3), C(3, 1), C(4, 2)]);
-
+  // deck order consumed: deal pops p1, d1, p2, d2 (first 4); split draw1 for h0 (5th), draw2 for other (6th); remaining only if dealer draws
   const dsp = await client.deal();
   assert.equal(dsp.phase, 'playing');
   const sp = await client.split();
@@ -795,7 +828,7 @@ test('double (2 cards, doubles bet, one card) and split (matching ranks, 4-hand 
     assert.equal(hh.bet, 10);
     assert.equal(hh.cards.length, 2);
   }
-
+  // finish both hands by standing (first stand -> hand 1 turn -> second stand -> settles)
   const st1 = await client.stand();
   assert.equal(st1.phase, 'playing');
   assert.equal(st1.game.hand, 1, 'advanced to second split hand');
@@ -803,6 +836,7 @@ test('double (2 cards, doubles bet, one card) and split (matching ranks, 4-hand 
   assert.equal(st2.phase, 'settled');
   assert.ok(st2.game.seats[1].hands.every(hh => hh.done && typeof hh.result === 'string'));
 
+  // Split ACES: both hands auto-done -> settles immediately into 'settled'
   await client.bet(10);
   transport.server.setCards(id, [C(0, 0), C(5, 2), C(0, 1), C(6, 3), C(12, 0), C(11, 2), C(9, 1), C(8, 0), C(10, 1)]);
   await client.deal();
@@ -837,11 +871,13 @@ test('0-POST local phase/turn/argument guards reading store.game (and 0 GETs whe
     return r;
   }
 
+  // Phase guards when phase !== 'playing' (betting)
   loadStore(client, { ...baseG, phase: 'betting', turn: null });
   for (const m of ['hit', 'stand', 'double', 'split']) {
     await expectLocalNoPost(m + ' in betting', () => client[m](), 'not_playing');
   }
 
+  // Playing, NOT my turn (turn = OTHER seat id)
   const playingOtherTurn = {
     ...clone(baseG),
     phase: 'playing',
@@ -857,6 +893,7 @@ test('0-POST local phase/turn/argument guards reading store.game (and 0 GETs whe
   }
   assert.equal(client.bindingStatus().expiresAt, playingOtherTurn.deadline, 'deadline visible even when not my turn');
 
+  // Playing, MY turn: phase/between-hands/card-shape/rack guards
   const playingMyTurn = {
     ...clone(playingOtherTurn),
     turn: ME,
@@ -870,6 +907,7 @@ test('0-POST local phase/turn/argument guards reading store.game (and 0 GETs whe
   await expectLocalNoPost('close during playing via close()', () => client.close(), 'between_hands_only');
   await expectLocalNoPost('close during playing via closeTable()', () => client.closeTable(), 'between_hands_only');
 
+  // bet argument / rack guards
   await expectLocalNoPost('odd bet 3', () => client.bet(3), 'invalid_bet');
   await expectLocalNoPost('bet 0', () => client.bet(0), 'invalid_bet');
   await expectLocalNoPost('bet 1 below min', () => client.bet(MIN_BET - 1), 'invalid_bet');
@@ -877,9 +915,10 @@ test('0-POST local phase/turn/argument guards reading store.game (and 0 GETs whe
   const betweenLowRack = { ...clone(playingMyTurn), phase: 'betting', turn: null };
   betweenLowRack.seats[3].session.rack = 80;
   loadStore(client, betweenLowRack);
-  await expectLocalNoPost('bet > rack between hands', () => client.bet(100), 'insufficient_table_chips');
+  await expectLocalNoPost('bet > rack between hands', () => client.bet(100), 'insufficient_table_chips'); // rack 80 < 100
   loadStore(client, playingMyTurn);
 
+  // buyin / join argument guards
   await expectLocalNoPost('buyin 0', () => client.buyin(0), 'invalid_buyin');
   await expectLocalNoPost('buyin negative', () => client.buyin(-20), 'invalid_buyin');
   await expectLocalNoPost('buyin fractional', () => client.buyin(5.5), 'invalid_buyin');
@@ -888,6 +927,7 @@ test('0-POST local phase/turn/argument guards reading store.game (and 0 GETs whe
   await expectLocalNoPost('join fractional seat', () => client.join({ seat: 1.5 }), 'invalid_seat');
   await expectLocalNoPost('join occupied seat (own seat 3)', () => client.join({ seat: 3 }), 'seat_unavailable');
 
+  // double/split shape guards on my turn
   const threeCardTurn = clone(playingMyTurn);
   threeCardTurn.seats[3].hands[0].cards = [C(4, 0), C(4, 1), C(2, 0)];
   loadStore(client, threeCardTurn);
@@ -901,13 +941,15 @@ test('0-POST local phase/turn/argument guards reading store.game (and 0 GETs whe
   await expectLocalNoPost('split at 4 hands cap', () => client.split(), 'split_max_hands');
 
   const rackLowDouble = clone(playingMyTurn);
-  rackLowDouble.seats[3].session.rack = 10;
+  rackLowDouble.seats[3].session.rack = 10; // h.bet is 20 -> double needs 20 more
   loadStore(client, rackLowDouble);
   await expectLocalNoPost('double with insufficient rack', () => client.double(), 'insufficient_table_chips');
 
+  // Op chat guards
   await expectLocalNoPost('op chat empty', () => client.chat('   '), 'chat_text_empty');
   await expectLocalNoPost('op chat 401 chars', () => client.chat('z'.repeat(401)), 'chat_text_too_long');
 
+  // Unseated guards (seats has no ME, me known)
   const unseatedG = clone(playingOtherTurn);
   unseatedG.phase = 'betting';
   unseatedG.seats = Array(6).fill(null);
@@ -918,6 +960,7 @@ test('0-POST local phase/turn/argument guards reading store.game (and 0 GETs whe
   await expectLocalNoPost('bet unseated', () => client.bet(10), 'not_seated');
   await expectLocalNoPost('leave unseated', () => client.leave(), 'not_seated');
 
+  // Invalid args reject with 0 GETs too even when store.game is null
   const freshNoStore = makeClient();
   freshNoStore.client.gameId = 'nonexistent';
   const g0 = freshNoStore.transport.calls.gets.length;
@@ -948,6 +991,7 @@ test('server verbatim {error} surfacing (409 / 403 / 401, no code), never retrie
   await client.join({ seat: 0, bind: false });
   await client.buyin(100, { bind: false });
 
+  // 1. Native 409 version mismatch ('Table changed. Try again.') -> verbatim, 1 POST, 0 retries, 0 GETs
   const curVer = client.store.game.version;
   const pBefore = postsOf(transport, gPath).length;
   const gBefore = transport.calls.gets.length;
@@ -964,11 +1008,13 @@ test('server verbatim {error} surfacing (409 / 403 / 401, no code), never retrie
   assert.equal(transport.calls.gets.length, gBefore, '0 surprise GETs on verbatim error');
   assert.equal(client.store.game.version, curVer, 'store.game not clobbered by error response');
 
+  // 2. Native buyin refusal verbatim (skipLocalCheck to reach server)
   const badBuy = await client.buyin(1.5, { skipLocalCheck: true });
   assert.equal(badBuy.status, 409);
   assert.equal(badBuy.error, 'Choose a positive whole-chip buy-in between hands');
   assert.equal(badBuy.message, badBuy.error);
 
+  // 3. Scripted server 409 'Insufficient table chips' verbatim
   transport.server.pushScript('buyin', { status: 409, json: { error: 'Insufficient table chips' } });
   const ins = await client.buyin(40);
   assert.equal(ins.ok, false);
@@ -977,16 +1023,19 @@ test('server verbatim {error} surfacing (409 / 403 / 401, no code), never retrie
   assert.equal(ins.message, 'Insufficient table chips');
   assert.equal(ins.postsSent, 1);
 
+  // 4. Deal then leave/hit-turn errors from real server insist() messages verbatim
   await client.bet(10);
   transport.server.setCards(id, [C(9, 0), C(8, 2), C(7, 1), C(7, 3), C(2, 0), C(3, 1)]);
-  await client.deal();
+  await client.deal(); // playing hand on `id` for scripted refusal below
 
+  // Directly test 'Wait for your turn' and 'Finish this hand first' and 'Unknown action' verbatim on scripted/server state
   transport.server.pushScript('hit', { status: 409, json: { error: 'Wait for your turn' } });
   const wt = await client._runOp('hit', {}, { skipLocalCheck: true });
   assert.equal(wt.status, 409);
   assert.equal(wt.error, 'Wait for your turn');
   assert.equal(wt.message, 'Wait for your turn');
 
+  // Unknown op reaches server -> verbatim 'Unknown action' if playing/turn ok, else 'Wait for your turn'; test 'Unknown action' on fresh table
   const c2 = await client.create({ name: 'UnknownOpTable', bind: false });
   const id2 = c2.gameId;
   await client.join({ seat: 0, gameId: id2, bind: false });
@@ -1004,18 +1053,19 @@ test('server verbatim {error} surfacing (409 / 403 / 401, no code), never retrie
   assert.equal(lvPlay.error, 'Finish this hand first');
   assert.equal(lvPlay.message, 'Finish this hand first');
 
+  // 5. Non-owner close -> verbatim 'Only the host or an admin can close this table' (409)
   const ownerGame = transport.server.getGame(id2);
   ownerGame.owner = OTHER;
   ownerGame.phase = 'betting';
   ownerGame.version += 1;
-  client.admin = null;
+  client.admin = null; // admin unknown -> server decides
   await client.getState({ gameId: id2, forceUnbound: true });
   const closeRefused = await client.close();
   assert.equal(closeRefused.ok, false);
   assert.equal(closeRefused.status, 409);
   assert.equal(closeRefused.error, 'Only the host or an admin can close this table');
   assert.equal(closeRefused.message, 'Only the host or an admin can close this table');
-
+  // and when admin known false -> local 0-POST guard
   client.admin = false;
   const pBeforeNC = transport.calls.posts.length;
   const closeLocal = await client.close();
@@ -1025,8 +1075,9 @@ test('server verbatim {error} surfacing (409 / 403 / 401, no code), never retrie
   assert.equal(transport.calls.posts.length, pBeforeNC, 'local owner guard 0 POSTs');
   client.admin = null;
 
+  // 6. 401 plain-text sendStatus body -> verbatim 'Unauthorized', status 401, authBlocked set on 401
   transport.server.authStatus = 401;
-  const r401Pre = await client.bet(10, { gameId: id, skipLocalCheck: true });
+  const r401Pre = await client.bet(10, { gameId: id, skipLocalCheck: true }); // store currently holds id2 -> pre-GET hits 401 first
   assert.equal(r401Pre.ok, false);
   assert.equal(r401Pre.status, 401);
   assert.equal(r401Pre.error, 'Unauthorized');
@@ -1041,6 +1092,7 @@ test('server verbatim {error} surfacing (409 / 403 / 401, no code), never retrie
   transport.server.authStatus = 0;
   flags.authBlocked = false;
 
+  // 7. Create server error verbatim
   transport.server.pushCreateResponse({ status: 409, json: { error: 'Create refused by human rule' } });
   const crErr = await client.create({ name: 'Nope', bind: false });
   assert.equal(crErr.ok, false);
@@ -1048,6 +1100,7 @@ test('server verbatim {error} surfacing (409 / 403 / 401, no code), never retrie
   assert.equal(crErr.error, 'Create refused by human rule');
   assert.equal(crErr.message, 'Create refused by human rule');
 
+  // 8. Network error on POST never blind-retries POST
   const origPost = transport.post;
   let postAttempts = 0;
   transport.post = async (p, b, o) => {
@@ -1071,6 +1124,7 @@ test('chat: bindChat/getChat/sendChat on verified /:id/chat route (table-chat.js
   const chatPath = gPath + '/chat';
   await client.join({ seat: 2, bind: false });
 
+  // bindChat GETs /api/369tables/blackjack/:id/chat with x-table-link header and verifies echoed header
   const bc = await client.bindChat(id);
   assert.equal(bc.ok, true, JSON.stringify(bc));
   assert.equal(bc.bound, true);
@@ -1081,6 +1135,7 @@ test('chat: bindChat/getChat/sendChat on verified /:id/chat route (table-chat.js
   assert.equal(lastChatGet.path, chatPath, 'bindChat hits verified /:id/chat path');
   assert.equal(lastChatGet.opts.headers['x-table-link'], TOKEN, 'sends binding token header');
 
+  // sendChat POSTs { text } to /:id/chat and returns table-chat messages {id, seat, name, text, at}
   const sc = await client.sendChat('hello\nworld');
   assert.equal(sc.ok, true, JSON.stringify(sc));
   assert.equal(sc.status, 200);
@@ -1094,12 +1149,14 @@ test('chat: bindChat/getChat/sendChat on verified /:id/chat route (table-chat.js
   assert.equal(m0.seat, '2');
   assert.equal(m0.text, 'hello world');
 
+  // getChat returns same messages from /:id/chat
   const gc = await client.getChat({ gameId: id });
   assert.equal(gc.ok, true);
   assert.equal(gc.messages.length, 1);
   assert.equal(gc.messages[0].text, 'hello world');
   assert.equal(transport.calls.gets.at(-1).path, chatPath);
 
+  // Endpoint 120-char local guard (0 POSTs) and server 400/403 verbatim surfacing
   const cpBefore = postsOf(transport, chatPath).length;
   const tooLongEndpoint = await client.sendChat('q'.repeat(121));
   assert.equal(tooLongEndpoint.ok, false);
@@ -1108,6 +1165,7 @@ test('chat: bindChat/getChat/sendChat on verified /:id/chat route (table-chat.js
   assert.equal(postsOf(transport, chatPath).length, cpBefore, '121-char endpoint chat 0 POSTs');
   assert.equal((await client.sendChat('q'.repeat(MAX_TABLE_CHAT_LEN))).ok, true, '120 chars allowed on endpoint');
 
+  // In-band op chat via chat(text): POST /:id {version, op:'chat', text} (400 max), updates view.chat
   const opChat = await client.chat('op chat says hi');
   assert.equal(opChat.ok, true);
   const lastPost = transport.calls.posts.at(-1);
@@ -1118,6 +1176,7 @@ test('chat: bindChat/getChat/sendChat on verified /:id/chat route (table-chat.js
   assert.equal(inline.text, 'op chat says hi');
   assert.equal(opChat.game.chat.length, 1, 'view.chat separate from table-chat messages');
 
+  // 400 allowed locally on op chat; 401 rejected with 0 POSTs
   const chat400 = await client.chat('a'.repeat(400));
   assert.equal(chat400.ok, true);
   assert.equal(chat400.game.chat.at(-1).text.length, 400);
@@ -1128,9 +1187,10 @@ test('chat: bindChat/getChat/sendChat on verified /:id/chat route (table-chat.js
   assert.equal(chat401.postsSent, 0);
   assert.equal(transport.calls.posts.length, pBefore401);
 
+  // Non-auth 403 from /chat (unseated table chat refusal) surfaces verbatim and does NOT trip authBlocked
   const flags = client.flags;
   assert.equal(flags.authBlocked, false);
-
+  // Use an account id that is NOT seated to trigger real 403 from /chat
   transport.server.me = OTHER;
   const sc403b = await client.sendChat('am I seated?', { gameId: id });
   assert.equal(sc403b.ok, false);
@@ -1153,6 +1213,7 @@ test('resign/cancel never hit wire; cleanupGame leaves between hands and refuses
   transport.server.setCards(id, [C(9, 0), C(8, 2), C(7, 1), C(7, 3)]);
   await client.deal({ bind: false });
 
+  // During active hand: cleanupGame returns awaitingHandEnd with 0 POSTs (no resign!)
   const postsBefore = transport.calls.posts.length;
   const cgPlay = await client.cleanupGame();
   assert.equal(cgPlay.ok, false);
@@ -1160,12 +1221,14 @@ test('resign/cancel never hit wire; cleanupGame leaves between hands and refuses
   assert.equal(cgPlay.postsSent, 0);
   assert.equal(transport.calls.posts.length, postsBefore, 'cleanup during hand sent 0 POSTs');
 
+  // Stand to settle -> between hands -> cleanup leaves seat
   await client.stand();
   const cgBetting = await client.cleanupGame();
   assert.equal(cgBetting.ok, true, JSON.stringify(cgBetting));
   assert.equal(cgBetting.action, 'leave');
   assert.equal(transport.server.getGame(id).seats[4], null, 'seat freed by leave in cleanup');
 
+  // cleanup with { close: true } as owner between hands closes table
   const c2 = await client.create({ name: 'Cleanup Close', bind: false });
   await client.join({ seat: 0, gameId: c2.gameId, bind: false });
   const cgClose = await client.cleanupGame({ gameId: c2.gameId, close: true });
@@ -1182,6 +1245,7 @@ test('hint refetch and fallback poll apply bare views into store.game', async ()
   await client.getState({ gameId: id, forceUnbound: true });
   const v0 = client.store.version;
 
+  // External server-side bump (simulate another seat joining)
   const g = transport.server.getGame(id);
   g.seats[5] = { id: OTHER, name: 'Other', bot: false, bet: 0, hands: [] };
   g.version += 1;
@@ -1192,6 +1256,7 @@ test('hint refetch and fallback poll apply bare views into store.game', async ()
   assert.equal(client.store.game.seats[5].id, OTHER);
   assert.equal(client.store.lastAppliedSource, 'fallback_poll');
 
+  // Push gameHint5c -> coalesced refetch -> bare view applied
   g.version += 1;
   g.bots = true;
   push.emit('event', { event: 'gameHint5c', id, epoch: 1 });
@@ -1204,7 +1269,7 @@ test('hint refetch and fallback poll apply bare views into store.game', async ()
 });
 
 test('close overloads + dispose/closeClient lifecycle hygiene: table close op vs 0-POST client shutdown', async () => {
-
+  // 1. close() / close({}) performs table close op
   const a = makeClient();
   const ca = await a.client.create({ name: 'Close Op', bind: false });
   await a.client.join({ seat: 0, bind: false });
@@ -1213,17 +1278,19 @@ test('close overloads + dispose/closeClient lifecycle hygiene: table close op vs
   assert.equal(rClose.phase, 'closed');
   assert.equal(a.client._closed, false, 'table close op does NOT shut down client');
 
+  // close({lifecycle: true}) shuts down client with 0 table POSTs
   const postsBeforeLife = a.transport.calls.posts.length;
   const lifeRes = await a.client.close({ lifecycle: true });
   assert.equal(lifeRes.closed, true);
   assert.equal(a.client._closed, true);
   assert.equal(a.transport.calls.posts.length, postsBeforeLife, 'lifecycle close made 0 POSTs');
 
+  // 2. close('string reason') and dispose()/closeClient() are lifecycle closes (inherited signature compatible)
   for (const mode of ['string', 'dispose', 'closeClient', 'logout']) {
     const x = makeClient();
     const cx = await x.client.create({ name: 'Teardown ' + mode, bind: false });
-    await x.client.list({ bind: true });
-    await x.client.open(cx.gameId);
+    await x.client.list({ bind: true }); // adds 'blackjack:' to owned keys
+    await x.client.open(cx.gameId); // adds 'blackjack:<id>' and binds
     const postsBefore = x.transport.calls.posts.length;
     const getsBefore = x.transport.calls.gets.length;
     let out;
@@ -1244,6 +1311,9 @@ test('close overloads + dispose/closeClient lifecycle hygiene: table close op vs
   }
 });
 
+// ---------------------------------------------------------------------------
+// BUILD RUN 16b — Blackjack screen render + wiring unit tests (offline, 0 sockets)
+// ---------------------------------------------------------------------------
 const { stripAnsi, visibleWidth } = require('../tui/ansi.cjs');
 const { renderBlackjack, createBlackjackScreen } = require('../tui/screens/blackjack.cjs');
 const { makeBlackjackHandle, makeBlackjackStagingOnlyHandle } = require('../tui/backend.cjs');
@@ -1293,7 +1363,7 @@ test('renderBlackjack: hidden dealer hole never leaks, up total only, bet/playin
     { bet: 2, cards: [C(7, 1), C(9, 3)], done: true, result: 'Push', returned: 2 },
   ];
   const settledView = bjView({
-    phase: 'settled', turn: null, dealer: [C(12, 0), C(11, 3)],
+    phase: 'settled', turn: null, dealer: [C(12, 0), C(11, 3)], // K + Q = 20 (K rankIdx 12 = C(12,0), Q rankIdx 11 = C(11,3))
     seats: [{ ...bjView().seats[0], bet: 0, hands: splitHands, session: { rack: 106, buy: 100, wagered: 4, returned: 6 } }, null, null, null, null, null],
   });
   const st = renderBlackjack({ game: settledView, me: ME }, { cols: 80, rows: 24, env: {} });
@@ -1303,6 +1373,7 @@ test('renderBlackjack: hidden dealer hole never leaks, up total only, bet/playin
   assert.ok(st.includes('Total: 20'), 'revealed dealer total shown');
   assert.ok(!st.includes('[??]'), 'no hidden hole after settled');
 
+  // Cursor-free active hand focus on split during my turn (hand=1 -> hand2 highlighted)
   const playSplit = bjView({ hand: 1, seats: [{ ...bjView().seats[0], hands: splitHands.map(h => ({ ...h, result: undefined, returned: undefined, done: false })) }, null, null, null, null, null] });
   const psOut = renderBlackjack({ game: playSplit, me: ME }, { cols: 100, rows: 30, noColor: true, env: {} });
   assert.ok(psOut.split('\n').some(l => l.startsWith('>') || l.includes('> hand2 [ACTIVE]')));
@@ -1347,7 +1418,7 @@ test('createBlackjackScreen keys: b input even guard 0 POST, l double label, x c
   const scr = createBlackjackScreen({ requestRender() {}, renderDefaults: () => ({ cols: 80, rows: 24, noColor: true, env: {} }), goLobby: async () => { wentLobby = true; } }, { handle, gameId: view.id });
   await scr.handleKey({ name: 'char', ch: 'b' });
   assert.equal(scr.state.inputMode, 'bet');
-  scr.state.betInput = '3';
+  scr.state.betInput = '3'; // odd
   await scr.handleKey({ name: 'enter' });
   assert.equal(calls.length, 0, 'odd bet 0 POSTs');
   scr.state.betInput = '4';
@@ -1356,7 +1427,7 @@ test('createBlackjackScreen keys: b input even guard 0 POST, l double label, x c
   await scr.handleKey({ name: 'char', ch: 'l' }); await new Promise(r => setImmediate(r));
   assert.ok(calls.some(c => c[0] === 'double'));
   assert.ok(scr.render({ noColor: true }).includes('double'));
-
+  // x only opens confirm; n cancels with 0 leave
   await scr.handleKey({ name: 'char', ch: 'x' });
   assert.equal(stateCount(calls, 'leave'), 0);
   await scr.handleKey({ name: 'char', ch: 'y' }); await new Promise(r => setImmediate(r));
@@ -1364,13 +1435,13 @@ test('createBlackjackScreen keys: b input even guard 0 POST, l double label, x c
   await scr.handleKey({ name: 'char', ch: 'x' });
   await scr.handleKey({ name: 'char', ch: 'n' });
   assert.equal(stateCount(calls, 'leave'), 1, 'n cancels leave');
-
+  // t chat
   await scr.handleKey({ name: 'char', ch: 't' });
   await scr.handleKey({ name: 'char', ch: 'h' });
   await scr.handleKey({ name: 'char', ch: 'i' });
   await scr.handleKey({ name: 'enter' }); await new Promise(r => setImmediate(r));
   assert.ok(calls.some(c => c[0] === 'chat' && c[1] === 'hi'));
-
+  // Esc from clean state -> detach to lobby, NO extra leave
   await scr.handleKey({ name: 'esc' });
   assert.equal(wentLobby, true);
   assert.equal(stateCount(calls, 'leave'), 1, 'Esc never leaves seat');
@@ -1424,7 +1495,7 @@ test('Lobby x key + line blackjack help + createAppController routing; non-stagi
   await lScr.handleKey({ type: 'key', name: 'char', ch: 'x' });
   assert.equal(calls[0].kind, 'blackjack');
   assert.deepEqual(calls[0].opts, { seat: 0, buyin: 100, bet: 2 });
-  await lScr.handleKey({ type: 'key', name: 'char', ch: 'k' });
+  await lScr.handleKey({ type: 'key', name: 'char', ch: 'k' }); // k stays cursor up (0 newGame)
   assert.equal(calls.length, 1);
   lScr.state.waitingTables = [{ id: 'bjrender00112233445566', key: 'blackjack:bjrender00112233445566', kind: 'blackjack', title: 'BJ', buyIn: 0, practice: true, mine: false }];
   lScr.state.focus = 'tables'; lScr.state.selected.tables = 0;
@@ -1432,7 +1503,8 @@ test('Lobby x key + line blackjack help + createAppController routing; non-stagi
   assert.equal(calls[1].kind, 'blackjack');
   assert.ok(formatHelp(STAGING_ORIGIN, 't').includes('blackjack (bj) create [name]'));
 
-  const tmp = require('fs').mkdtempSync(require('os').tmpdir() + '/bj-line-unit-');
+  // Line commands end-to-end offline via fake transport on BlackjackClient through runLineMode
+  const tmp = require('fs').mkdtempSync('/tmp/opencode/bj-line-unit-');
   require('fs').chmodSync(tmp, 0o700);
   require('fs').rmSync(tmp, { recursive: true, force: true });
 });

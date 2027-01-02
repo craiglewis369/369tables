@@ -142,15 +142,20 @@ class LobbyClient extends EventEmitter {
     requestTimeoutMs = 15000,
     reconnect = false,
     onRequestLog = null,
+    allowLive = false,
     enableOnStart = ['lounge', 'notice', 'account'],
   } = {}) {
     super();
 
     const origin = new URL(baseUrl).origin;
-    if (origin !== STAGING_ORIGIN) {
-      throw new Error(`LobbyClient BUILD RUN 2 is staging-only: baseUrl must be ${STAGING_ORIGIN} (got ${origin})`);
+    const originUrl = new URL(origin);
+    const isLoopbackOrigin = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(originUrl.hostname);
+    const liveAllowed = originUrl.protocol === 'https:' && allowLive === true;
+    if (origin !== STAGING_ORIGIN && !isLoopbackOrigin && !liveAllowed) {
+      throw new Error(`LobbyClient origin policy: ${origin} not allowed (staging, loopback, or https + allowLive:true)`);
     }
     this.baseUrl = origin;
+    this.allowLive = liveAllowed;
 
     this.ownsCore = false;
     this.ownsFlags = false;
@@ -171,9 +176,9 @@ class LobbyClient extends EventEmitter {
       this.core = new ClientCore({
         baseUrl: this.baseUrl,
         cookieFile,
-        allowHosts: ['127.0.0.1'],
-        allowPorts: [3701],
-        allowLive: false,
+        allowHosts: [originUrl.hostname],
+        allowPorts: [Number(originUrl.port) || (originUrl.protocol === 'https:' ? 443 : 80)],
+        allowLive: this.allowLive,
         timeoutMs: requestTimeoutMs,
         onRequestLog,
       });
@@ -185,8 +190,9 @@ class LobbyClient extends EventEmitter {
 
     if (this.transport.baseUrl) {
       const tOrigin = new URL(this.transport.baseUrl).origin;
-      if (tOrigin !== STAGING_ORIGIN) {
-        throw new Error(`LobbyClient transport guard: transport baseUrl ${tOrigin} != staging ${STAGING_ORIGIN}`);
+      const tLoopback = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(new URL(tOrigin).hostname);
+      if (tOrigin !== this.baseUrl && !tLoopback && !this.allowLive) {
+        throw new Error(`LobbyClient transport guard: transport baseUrl ${tOrigin} != client origin ${this.baseUrl}`);
       }
     }
 

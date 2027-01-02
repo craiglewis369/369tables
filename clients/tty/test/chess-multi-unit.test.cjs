@@ -1,4 +1,6 @@
 'use strict';
+// Offline unit tests for ChessMultiClient core (BUILD RUN 15c Stage 16 Part 1).
+// ZERO sockets, ZERO real timers, ZERO staging contact: fake transport only (+ fake ledger/push/flags, no timers).
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -152,6 +154,7 @@ function makeFakePush() {
   return em;
 }
 
+// Offline fake server transport. Zero network. Supports configurable envelopes and scripted conflicts.
 function makeFakeTransport(initialView, opts = {}) {
   let cur = clone(initialView);
   const calls = { gets: [], posts: [] };
@@ -187,7 +190,7 @@ function makeFakeTransport(initialView, opts = {}) {
         };
       }
       if (path === CHESS_MULTI_PATH + '/' + cur.id) {
-        return { status: 200, headers: {}, json: () => ({ game: clone(cur) }) };
+        return { status: 200, headers: {}, json: () => ({ game: clone(cur) }) }; // {game} without ok:true on GET
       }
       return { status: 404, headers: {}, json: () => ({ ok: false, error: 'not_found' }) };
     },
@@ -280,6 +283,8 @@ async function makeClient(t, view, transportOpts = {}, clientOpts = {}) {
   return { client, transport, ledger, flags, push };
 }
 
+// ---------------------------------------------------------------------------
+
 test('class inheritance, gamePath/gameKey/hint, staging-only constructor guards, pure helpers', (t) => {
   assert.ok(ChessMultiClient.prototype instanceof AggravationClient);
   assert.ok(ChessMultiClient.prototype instanceof BackgammonClient);
@@ -300,8 +305,13 @@ test('class inheritance, gamePath/gameKey/hint, staging-only constructor guards,
   assert.equal(probe.gameKey('abc123'), 'chess-multi:abc123');
   assert.equal(probe.baseUrl, STAGING_ORIGIN);
 
-  assert.throws(() => new ChessMultiClient({ baseUrl: 'https://369tables.app', transport: fakeTransport, session: {} }), /staging-only/);
-  assert.throws(() => new ChessMultiClient({ transport: { ...fakeTransport, baseUrl: 'http://127.0.0.1:3000' }, session: {} }), /transport guard/);
+  assert.throws(() => new ChessMultiClient({ baseUrl: 'https://369tables.app', transport: fakeTransport, session: {} }), /origin policy/);
+  // live https with allowLive:true now constructs (inherited policy)
+  const liveOk = new ChessMultiClient({ baseUrl: 'https://369tables.app', allowLive: true, transport: fakeTransport, session: {} });
+  assert.equal(liveOk.baseUrl, 'https://369tables.app');
+  // loopback-to-loopback mismatch tolerated by origin policy (all local)
+  const mismatchOk = new ChessMultiClient({ transport: { ...fakeTransport, baseUrl: 'http://127.0.0.1:3000' }, session: {} });
+  assert.equal(mismatchOk.transport.baseUrl, 'http://127.0.0.1:3000');
 });
 
 test('coord roundtrip for all 196 indices, bounds, algebraic mapping and rotate/local rotation spot checks', () => {
@@ -333,27 +343,32 @@ test('coord roundtrip for all 196 indices, bounds, algebraic mapping and rotate/
   assert.equal(coordToIndex('a15'), null);
   assert.equal(coordToIndex('a0'), null);
 
+  // Algebraic convention: files a..n -> x 0..13, ranks 1..14 -> y = 14 - rank.
   assert.deepEqual(indexToCoord(coordToIndex('e2')), [4, 12]);
   assert.equal(coordToIndex('a14'), 0);
   assert.equal(coordToIndex('n1'), 195);
   assert.equal(indexToSquare(0), 'a14');
   assert.equal(indexToSquare(195), 'n1');
 
+  // rotate table: c0 [x,y], c1 [y,13-x], c2 [13-x,13-y], c3 [13-y,x]
   assert.deepEqual(rotate([2, 5], 0), [2, 5]);
   assert.deepEqual(rotate([2, 5], 1), [5, 11]);
   assert.deepEqual(rotate([2, 5], 2), [11, 8]);
   assert.deepEqual(rotate([2, 5], 3), [8, 2]);
 
+  // Color 0 pawn at y=1 promotes (local-to-rank = local[1] = y <= 6).
   assert.deepEqual(localCoord([5, 1], 0), [5, 1]);
   assert.equal(isPromotionCoord([5, 1], 0), true);
   assert.equal(isPromotionCoord([5, 6], 0), true);
   assert.equal(isPromotionCoord([5, 7], 0), false);
 
+  // Color 1 pawn promotes at x<=6 edge (local = [13-y, x], local-to-rank = x).
   assert.deepEqual(localCoord([6, 9], 1), [4, 6]);
   assert.equal(isPromotionCoord([0, 9], 1), true);
   assert.equal(isPromotionCoord([6, 9], 1), true);
   assert.equal(isPromotionCoord([7, 9], 1), false);
 
+  // Color 2 (y>=7) and color 3 (x>=7) spot checks.
   assert.equal(isPromotionCoord([4, 7], 2), true);
   assert.equal(isPromotionCoord([4, 6], 2), false);
   assert.equal(isPromotionCoord([7, 4], 3), true);
@@ -429,7 +444,7 @@ test('create body builder (confirmBuyIn 0, freePlay true) and local guards', () 
 });
 
 test('createPractice, createPracticeVsBot, list binding and join body over fake transport', async (t) => {
-
+  // createPractice defaults {playerCount:3, bots:0}, freePlay:true, confirmBuyIn:0, seconds:0
   {
     const { client, transport } = await makeClient(t, makeView());
     const r = await client.createPractice({ bind: false });
@@ -446,7 +461,7 @@ test('createPractice, createPracticeVsBot, list binding and join body over fake 
     assert.deepEqual(Object.keys(p.body).sort(), ['bots', 'confirmBuyIn', 'freePlay', 'playerCount', 'requestId', 'seconds']);
     assert.equal(r.status, 'waiting');
   }
-
+  // createPractice custom playerCount/bots + createPracticeVsBot defaults
   {
     const { client, transport } = await makeClient(t, makeView());
     const r = await client.createPractice({ playerCount: 4, bots: 1, bind: false });
@@ -460,7 +475,7 @@ test('createPractice, createPracticeVsBot, list binding and join body over fake 
     const vs = await client.createPracticeVsBot({ bind: false });
     assert.equal(vs.ok, true);
     assert.equal(vs.bodySent.playerCount, 3);
-    assert.equal(vs.bodySent.bots, 2);
+    assert.equal(vs.bodySent.bots, 2); // playerCount - 1 default fills remaining seats
     assert.equal(vs.bodySent.confirmBuyIn, 0);
 
     const vs4 = await client.createPracticeVsBot({ playerCount: 4, bind: false });
@@ -468,6 +483,7 @@ test('createPractice, createPracticeVsBot, list binding and join body over fake 
     assert.equal(vs4.bodySent.playerCount, 4);
     assert.equal(vs4.bodySent.bots, 3);
 
+    // Guarded non-practice create: 0 POSTs
     const before = transport.calls.posts.length;
     const bad = await client.createPractice({ playerCount: 4, practice: false });
     assert.equal(bad.ok, false);
@@ -475,7 +491,7 @@ test('createPractice, createPracticeVsBot, list binding and join body over fake 
     assert.equal(bad.postsSent, 0);
     assert.equal(transport.calls.posts.length, before);
   }
-
+  // list binds 'chess-multi:' and open binds 'chess-multi:<id>'
   {
     const { client, ledger } = await makeClient(t, makeView());
     const l = await client.list();
@@ -497,7 +513,7 @@ test('createPractice, createPracticeVsBot, list binding and join body over fake 
     assert.ok(ledger.binds.some(b => b.key === 'chess-multi:' + GAME_ID && b.path === CHESS_MULTI_PATH + '/' + GAME_ID));
     assert.ok(client._ownedBindingKeys.has('chess-multi:' + GAME_ID));
   }
-
+  // join {version, confirmBuyIn:0} -> active when full; non-zero confirmBuyIn refused 0 POSTs
   {
     const waiting = makeView({ status: 'waiting', version: 9 });
     waiting.state.active = false;
@@ -519,7 +535,7 @@ test('createPractice, createPracticeVsBot, list binding and join body over fake 
 test('move local legal guard: illegal targets and not-my-turn reject with 0 POSTs', async (t) => {
   const fromXY = [2, 10];
   const toXY = [2, 8];
-  const badToXY = [2, 6];
+  const badToXY = [2, 6]; // intentionally NOT in view.legal[from]
   const fromIdx = coordToIndex(fromXY);
   const toIdx = coordToIndex(toXY);
   const badToIdx = coordToIndex(badToXY);
@@ -528,6 +544,7 @@ test('move local legal guard: illegal targets and not-my-turn reject with 0 POST
   placePiece(view, fromXY, { c: 0, type: 'n', moved: false });
   setLegal(view, [[fromIdx, [toIdx]]]);
 
+  // Default refresh mode (GET allowed to refresh view, 0 POSTs on reject).
   {
     const { client, transport } = await makeClient(t, view);
     await client.getState({ gameId: view.id, forceUnbound: true });
@@ -546,6 +563,7 @@ test('move local legal guard: illegal targets and not-my-turn reject with 0 POST
     assert.equal(transport.calls.posts.length, beforePosts);
   }
 
+  // Not my turn (legal all []) -> 0 POSTs; also test opts.view path with 0 GETs and 0 POSTs.
   {
     const notMine = makeView({ legal: emptyLegal() });
     placePiece(notMine, fromXY, { c: 0, type: 'n', moved: false });
@@ -558,6 +576,7 @@ test('move local legal guard: illegal targets and not-my-turn reject with 0 POST
     assert.equal(transport.calls.gets.length, 0);
   }
 
+  // Pure syntax / bounds / invalid promotion rejects: 0 POSTs and 0 GETs.
   {
     const { client, transport } = await makeClient(t, view);
     for (const call of [
@@ -581,8 +600,8 @@ test('move local legal guard: illegal targets and not-my-turn reject with 0 POST
 test('move input forms (ints, [x,y] coords, algebraic squares, e2e4 strings, object) send integer body', async (t) => {
   const fromXY = [2, 10];
   const toXY = [2, 8];
-  const fromIdx = coordToIndex(fromXY);
-  const toIdx = coordToIndex(toXY);
+  const fromIdx = coordToIndex(fromXY); // 142
+  const toIdx = coordToIndex(toXY);     // 114
 
   const forms = [
     ['ints', [fromIdx, toIdx]],
@@ -608,6 +627,7 @@ test('move input forms (ints, [x,y] coords, algebraic squares, e2e4 strings, obj
     assert.equal('confirmPromotion' in p.body, false, `${label} non-promotion omits confirmPromotion`);
   }
 
+  // 'first' shorthand picks first flattened legal move.
   {
     const view = makeView();
     placePiece(view, fromXY, { c: 0, type: 'n', moved: false });
@@ -632,12 +652,13 @@ test('move promotion body rules: local-to-rank<=6 for all 4 colors, extra = valu
     return transport.calls.posts[0].body;
   }
 
+  // Color 0 pawn promotes at y<=6 (test y=1 destination from y=3).
   {
     const b = await runCase({ label: 'c0 y=1 promo q default', cell: { c: 0, type: 'p', moved: true }, fromXY: [4, 3], toXY: [4, 1] });
     assert.equal(b.promotion, 'q');
     assert.equal(b.confirmPromotion, 1000 - 100);
   }
-
+  // Underpromotions and custom values.
   {
     const b = await runCase({ label: 'underpromo n', cell: { c: 0, type: 'p', moved: true }, fromXY: [4, 3], toXY: [4, 1], extraArgs: ['n'] });
     assert.equal(b.promotion, 'n');
@@ -657,12 +678,14 @@ test('move promotion body rules: local-to-rank<=6 for all 4 colors, extra = valu
     assert.equal(transport.calls.posts[0].body.confirmPromotion, 350 - 50);
   }
 
+  // Non-promotion pawn move (local y > 6) omits confirmPromotion even with explicit promotion arg.
   {
     const b = await runCase({ label: 'c0 y=7 not promo', cell: { c: 0, type: 'p', moved: true }, fromXY: [4, 9], toXY: [4, 7], extraArgs: ['q'] });
     assert.equal(b.promotion, 'q');
     assert.equal('confirmPromotion' in b, false);
   }
 
+  // Color 1 pawn promotes at x<=6 edge, not x=7.
   {
     const b6 = await runCase({ label: 'c1 x=6 edge promo', cell: { c: 1, type: 'p', moved: true }, fromXY: [8, 5], toXY: [6, 5] });
     assert.equal(b6.confirmPromotion, 900);
@@ -670,6 +693,7 @@ test('move promotion body rules: local-to-rank<=6 for all 4 colors, extra = valu
     assert.equal('confirmPromotion' in b7, false);
   }
 
+  // Color 2 pawn promotes at y>=7 (local y = 13-y <= 6).
   {
     const bPromo = await runCase({ label: 'c2 y=7 promo', cell: { c: 2, type: 'p', moved: true }, fromXY: [4, 5], toXY: [4, 7] });
     assert.equal(bPromo.confirmPromotion, 900);
@@ -677,6 +701,7 @@ test('move promotion body rules: local-to-rank<=6 for all 4 colors, extra = valu
     assert.equal('confirmPromotion' in bNo, false);
   }
 
+  // Color 3 pawn promotes at x>=7 (local y = 13-x <= 6).
   {
     const bPromo = await runCase({ label: 'c3 x=7 promo', cell: { c: 3, type: 'p', moved: true }, fromXY: [5, 4], toXY: [7, 4] });
     assert.equal(bPromo.confirmPromotion, 900);
@@ -684,23 +709,25 @@ test('move promotion body rules: local-to-rank<=6 for all 4 colors, extra = valu
     assert.equal('confirmPromotion' in bNo, false);
   }
 
+  // Non-pawn piece moving into local y<=6 is NOT pawn promotion -> confirmPromotion omitted.
   {
     const bRook = await runCase({ label: 'rook into y=1 not promo', cell: { c: 0, type: 'r', moved: true }, fromXY: [4, 9], toXY: [4, 1] });
     assert.equal('confirmPromotion' in bRook, false);
     assert.equal(isPawnPromotion(makeView(), 0, 1), false);
   }
 
+  // Pure isPawnPromotion agrees on board cell color c.
   {
     const v = makeView();
     const f = placePiece(v, [6, 5], { c: 1, type: 'p', moved: true });
-    assert.equal(isPawnPromotion(v, f, coordToIndex([8, 5])), false);
-    assert.equal(isPawnPromotion(v, f, coordToIndex([5, 5])), true);
+    assert.equal(isPawnPromotion(v, f, coordToIndex([8, 5])), false); // c1 x=8 > 6 outside promo zone
+    assert.equal(isPawnPromotion(v, f, coordToIndex([5, 5])), true); // c1 local y = x = 5 <= 6
     assert.equal(isPawnPromotion(v, f, coordToIndex([7, 5])), false);
   }
 });
 
 test('inherited resign/cancel/cleanupGame, envelope tolerance, stale_game & animation retries, and table chat', async (t) => {
-
+  // Inherited resign works on {game} (no ok:true) envelope via ChessMultiClient._runAgAction.
   {
     const v = makeView({ status: 'active' });
     const { client, transport } = await makeClient(t, v, { includeOkOnPost: false });
@@ -712,7 +739,7 @@ test('inherited resign/cancel/cleanupGame, envelope tolerance, stale_game & anim
     assert.deepEqual(transport.calls.posts[0].body, { version: v.version });
     assert.equal(transport.calls.posts[0].path, `${CHESS_MULTI_PATH}/${GAME_ID}/resign`);
   }
-
+  // Inherited cancel.
   {
     const v = makeView({ status: 'waiting' });
     const { client, transport } = await makeClient(t, v);
@@ -722,11 +749,12 @@ test('inherited resign/cancel/cleanupGame, envelope tolerance, stale_game & anim
     assert.equal(transport.calls.posts[0].path, `${CHESS_MULTI_PATH}/${GAME_ID}/cancel`);
     assert.deepEqual(transport.calls.posts[0].body, { version: v.version });
   }
-
+  // Inherited cleanupGame: active -> resign to finished; waiting -> cancel to finished; already finished -> 0 POSTs.
+  // (AggravationClient.cleanupGame uses this.gameId for its initial getState and forwards opts to cancel/resign.)
   {
     const active = makeView({ status: 'active' });
     const { client, transport } = await makeClient(t, active);
-    await client.getState({ gameId: GAME_ID, forceUnbound: true });
+    await client.getState({ gameId: GAME_ID, forceUnbound: true }); // sets this.gameId for inherited cleanupGame
     const r = await client.cleanupGame({ bind: false });
     assert.equal(r.ok, true);
     assert.equal(r.actionTaken, 'resign');
@@ -753,6 +781,7 @@ test('inherited resign/cancel/cleanupGame, envelope tolerance, stale_game & anim
     assert.equal(transport.calls.posts.length, 0);
   }
 
+  // Bounded stale_game retry rebuilds body with fresh version & view.legal.
   {
     const v = makeView({ version: 10 });
     const f = placePiece(v, [2, 10], { c: 0, type: 'n', moved: false });
@@ -770,6 +799,7 @@ test('inherited resign/cancel/cleanupGame, envelope tolerance, stale_game & anim
     assert.equal(transport.calls.posts[1].body.to, to);
   }
 
+  // animation_in_progress bounded retry.
   {
     const v = makeView({ version: 3 });
     const f = placePiece(v, [2, 10], { c: 0, type: 'n', moved: false });
@@ -783,6 +813,7 @@ test('inherited resign/cancel/cleanupGame, envelope tolerance, stale_game & anim
     assert.equal(r.postsSent, 2);
   }
 
+  // Non-conflict server refusal with skipLocalCheck: NO retry (1 POST only).
   {
     const v = makeView({ version: 3 });
     const f = placePiece(v, [2, 10], { c: 0, type: 'n', moved: false });
@@ -797,6 +828,7 @@ test('inherited resign/cancel/cleanupGame, envelope tolerance, stale_game & anim
     assert.equal(transport.calls.posts.length, 1);
   }
 
+  // Table chat inherited from AggravationClient: /:id/chat path, bound token echo, 120-char local guard.
   {
     const { client, transport, ledger } = await makeClient(t, makeView());
     await client.getState({ gameId: GAME_ID, forceUnbound: true });
@@ -835,11 +867,12 @@ test('show, bare-view envelope support and close() cleanup (0 timers)', async (t
   assert.equal(shown.game.version, 77);
   assert.equal(shown.gameId, GAME_ID);
 
+  // Bare view envelope on move POST (no {game} wrapper at all).
   const f = placePiece(v, [2, 10], { c: 0, type: 'n', moved: false });
   const to = coordToIndex([2, 8]);
   setLegal(v, [[f, [to]]]);
-  transport.setGame(v);
-  transport.queuePost({ status: 200, json: { ...clone(v), version: v.version + 1 } });
+  transport.setGame(v); // sync board + legal into fake server store before pre-GET
+  transport.queuePost({ status: 200, json: { ...clone(v), version: v.version + 1 } }); // bare view body
   const r = await client.move(f, to);
   assert.equal(r.ok, true);
   assert.equal(r.actionGame.version, v.version + 1);

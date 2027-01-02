@@ -1,4 +1,5 @@
 'use strict';
+// Offline unit tests for Aggravation core helpers + cross TUI renderer/controller. Zero sockets.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -19,15 +20,15 @@ const {
 function sampleGame() {
   const n = 4, count = 4, segments = 4, step = 14, length = 56;
   const marbles = Array.from({ length: n }, () => Array(count).fill(-1));
-
-  marbles[0][0] = 0;
-  marbles[0][1] = 7;
-  marbles[1][0] = 14;
+  // Put some marbles on track, home, center for geometry coverage
+  marbles[0][0] = 0;   // seat 0 start
+  marbles[0][1] = 7;   // star
+  marbles[1][0] = 14;  // seat 1 start
   marbles[1][1] = 20;
   marbles[2][0] = 30;
-  marbles[2][1] = -2;
-  marbles[3][0] = length + 1;
-  marbles[3][1] = length;
+  marbles[2][1] = -2;  // center / write-off hole
+  marbles[3][0] = length + 1; // home lane slot 1
+  marbles[3][1] = length;     // home lane slot 0
   return {
     id: 'agtest1234567890',
     version: 7,
@@ -81,11 +82,11 @@ test('cross board geometry: bases/home/center(track + home + -2) positions mappe
   const v = normalizeView(g);
   const built = buildBoardGrid(v, { ascii: true, noColor: true, boardW: 52, boardH: 19 });
   assert.equal(built.grid.length, 19);
-
+  // Marble cells exist for all 16 marbles (spiral collision handling keeps each marble placed)
   assert.equal(built.marbleCell.size, 16);
   assert.ok(built.posCell.has('t:0'));
   assert.ok(built.posCell.has('h:3:0'));
-
+  // Center marble (2,1 at -2) placed at center coordinate
   assert.equal(built.marbleCell.get('2:1').row, built.center.row);
   assert.equal(built.marbleCell.get('2:1').col, built.center.col);
 });
@@ -101,17 +102,18 @@ test('renderAggravation 80x24 ascii/noColor exact grids + seat letters + labels 
   }
   const joined = lines.join('\n');
   assert.match(joined, /Aggravation/);
-  assert.match(joined, /B0/);
-  assert.match(joined, /H0/);
-  assert.match(joined, /B=bases H=home/);
-  assert.match(joined, />/);
-  assert.match(joined, /\*/);
+  assert.match(joined, /B0/); // base label
+  assert.match(joined, /H0/); // home label
+  assert.match(joined, /B=bases H=home/); // write-off/center labeled in legend
+  assert.match(joined, />/); // selected source highlight
+  assert.match(joined, /\*/); // destination / star marker
   assert.match(joined, /A/);
   assert.match(joined, /B/);
 
+  // moveIndex 1 selects legal[1] whose source is marble (1,0): '>' moves
   const out1 = renderAggravation({ game: g, legal: g.legal, moveIndex: 1 }, { cols: 80, rows: 24, ascii: true, noColor: true });
   assert.notEqual(out, out1);
-
+  // Color mode without noColor emits ANSI and fits width after strip
   const colorOut = renderAggravation({ game: g, legal: g.legal }, { cols: 80, rows: 24 });
   assert.equal(colorOut.split('\n').length, 24);
 });
@@ -152,11 +154,12 @@ test('createAggravationScreen controller: arrows cycle legal, Enter moves by leg
   assert.equal(scr.state.moveIndex, 0);
   await scr.handleKey({ type: 'key', name: 'right' });
   await scr.handleKey({ type: 'key', name: 'enter' });
-  assert.deepEqual(calls.moves, ['1']);
+  assert.deepEqual(calls.moves, ['1']); // legal[1].id
   g.phase = 'roll'; g.state.phase = 'roll';
   await scr.handleKey({ type: 'key', name: 'char', ch: 'r' });
   assert.equal(calls.rolls, 1);
 
+  // Chat 120 cap
   await scr.handleKey({ type: 'key', name: 'char', ch: 'c' });
   assert.equal(scr.state.composing, true);
   for (const c of 'hi ag') await scr.handleKey({ type: 'key', name: 'char', ch: c });

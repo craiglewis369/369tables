@@ -1,4 +1,9 @@
 'use strict';
+// Stage 3 offline unit tests for BackgammonClient. ZERO sockets opened (all HTTP via in-memory fake transport).
+// Proves Run 1 BackgammonClient spec mechanics: idempotent requestId buyIn 0 create, bind/rebind header verification,
+// version-guarded store, roll/move via server legal + version, stale_game/viewing_roll bounded re-GET (no blind loops),
+// ambiguous-POST network error re-GET without blind retry, coalesced hint refetch (<=1 in-flight + 1 queued follow-up),
+// unbound fallback poller with in-flight skip + verified-rebind stop, 401 auth block, and clean timer teardown.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -32,7 +37,7 @@ function makeGame(id = 'g1', over = {}) {
     seat: 0,
     turn: 0,
     board: [2, 5, 0, 0, 0, -5, 0, -3, 0, 0, 0, 5, -5, 0, 0, 0, 3, 0, 5, 0, 0, 0, -2, -5].slice(0, 24).map((v, i) => {
-
+      // build deterministic 15/15 checker layout below instead
       return v;
     }),
     bar: [0, 0],
@@ -45,10 +50,11 @@ function makeGame(id = 'g1', over = {}) {
   };
 }
 
+// Canonical 15-per-side starting board (matches server point convention enough for checker conservation math):
 function freshBoard() {
   const b = new Array(24).fill(0);
-  b[0] = 2; b[11] = 5; b[16] = 3; b[18] = 5;
-  b[23] = -2; b[12] = -5; b[7] = -3; b[5] = -5;
+  b[0] = 2; b[11] = 5; b[16] = 3; b[18] = 5; // seat 0 positive: 2+5+3+5 = 15
+  b[23] = -2; b[12] = -5; b[7] = -3; b[5] = -5; // seat 1 negative: 2+5+3+5 = 15
   return b;
 }
 function baseGame(id = 'g1', version = 1, over = {}) {
@@ -86,7 +92,7 @@ function makeFakeTransport(handler) {
       const lower = {};
       for (const [k, v] of Object.entries(opts.headers || {})) lower[k.toLowerCase()] = String(v);
       const unbound = Boolean(opts.unbound);
-      if (unbound) { delete lower['x-table-link']; delete lower['x-game-seq']; }
+      if (unbound) { delete lower['x-table-link']; delete lower['x-game-seq']; } // emulate Transport strip
       const rec = {
         method: 'GET', p, path: p, opts, headers: lower,
         link: lower['x-table-link'] || null,
@@ -150,8 +156,11 @@ function makeClientWithFakes({ t, push, flags, ...clientOpts }) {
 }
 
 test('BackgammonClient: staging-only guard, pure import/construct, idempotent createPracticeVsBot buyIn 0 + post-create verified bind', async () => {
-  assert.throws(() => new BackgammonClient({ baseUrl: 'https://369tables.app', cookieFile: '/tmp/tty-test/never-x.json' }), /staging-only/);
-  assert.throws(() => new BackgammonClient({ baseUrl: 'http://127.0.0.1:3702', cookieFile: '/tmp/tty-test/never-x.json' }), /staging-only/);
+  // Origin policy (live capable): https requires allowLive:true; loopback any port allowed; remote plain http refused.
+  assert.throws(() => new BackgammonClient({ baseUrl: 'https://369tables.app', cookieFile: '/tmp/opencode/never-x.json' }), /origin policy/);
+  assert.throws(() => new BackgammonClient({ baseUrl: 'http://evil.example.com', cookieFile: '/tmp/opencode/never-x.json' }), /origin policy/);
+  const loopOther = new BackgammonClient({ baseUrl: 'http://127.0.0.1:3702', cookieFile: '/tmp/opencode/never-x.json' });
+  assert.equal(loopOther.baseUrl, 'http://127.0.0.1:3702');
   assert.match(makeRequestId(), /^[a-zA-Z0-9_-]{16,100}$/);
 
   const byReq = new Map();
@@ -180,6 +189,7 @@ test('BackgammonClient: staging-only guard, pure import/construct, idempotent cr
     assert.strictEqual(t.calls.length, 0, 'constructor opened zero requests');
     assert.strictEqual(client.isBound(), false);
 
+    // Invalid requestId / non-zero buyIn refused before any POST
     const bad1 = await client.createPracticeVsBot({ requestId: 'short' });
     assert.strictEqual(bad1.ok, false);
     assert.strictEqual(bad1.error, 'invalid_request_id');
@@ -201,6 +211,7 @@ test('BackgammonClient: staging-only guard, pure import/construct, idempotent cr
       requestId: reqId, mode: 'practice', bot: true, buyIn: 0, freePlay: true, confirmBuyIn: 0, turnLimit: 0,
     });
 
+    // Idempotent replay with same requestId -> same game id, fresh higher seq on post-create bind
     const c2 = await client.createPracticeVsBot({ requestId: reqId });
     assert.strictEqual(c2.ok, true);
     assert.strictEqual(c2.gameId, c1.gameId, 'idempotent requestId returns identical game id');
@@ -228,7 +239,7 @@ test('BackgammonClient: version-guarded store rejects older version, wrong game 
     }
     if (rec.link === 'tok-unit-1' && rec.seq !== null && rec.seq > seqSeen) {
       seqSeen = rec.seq;
-      if (mode === 'headerless') return res(200, { ok: true, game: games.g1 });
+      if (mode === 'headerless') return res(200, { ok: true, game: games.g1 }); // silent refusal: 200 body, NO headers
       return okBindBody(rec.link, games.g1);
     }
     return res(200, { ok: true, game: games.g1 });
@@ -250,27 +261,32 @@ test('BackgammonClient: version-guarded store rejects older version, wrong game 
     assert.strictEqual(flags.degraded.has('game5c'), true);
     assert.strictEqual(flags.activeFallbackCount(), 1, 'header loss started fallback');
 
+    // Wrong game id rejected even with higher version
     const wrong = client._applyGame(baseGame('g2', 999), { source: 'test' });
     assert.strictEqual(wrong.applied, false);
     assert.strictEqual(wrong.reason, 'wrong_game_id');
     assert.strictEqual(client.store.version, 10);
 
+    // Older version rejected (stale GET cannot roll board backward)
     const old = client._applyGame(baseGame('g1', 7), { source: 'test_old' });
     assert.strictEqual(old.applied, false);
     assert.strictEqual(old.reason, 'older_version');
     assert.strictEqual(client.store.version, 10);
 
+    // Superseded epoch rejected
     const staleEp = client._applyGame(baseGame('g1', 50), { source: 'test_ep', epoch: push.epoch + 99 });
     assert.strictEqual(staleEp.applied, false);
     assert.strictEqual(staleEp.reason, 'stale_epoch');
     assert.strictEqual(client.store.version, 10);
 
+    // Equal version with older local request seq rejected
     client._applyGame(baseGame('g1', 10, { tagField: 'newer' }), { source: 'test_local', localSeq: 1000 });
     const eqOld = client._applyGame(baseGame('g1', 10, { tagField: 'older' }), { source: 'test_local', localSeq: 999 });
     assert.strictEqual(eqOld.applied, false);
     assert.strictEqual(eqOld.reason, 'stale_local_seq');
     assert.strictEqual(client.store.game.tagField, 'newer');
 
+    // Out-of-order in-flight old GET resolves after newer v12 applied -> dropped by version guard
     mode = 'delayed_old';
     const pSlow = client.getState({ forceUnbound: true });
     await sleep(5);
@@ -278,6 +294,7 @@ test('BackgammonClient: version-guarded store rejects older version, wrong game 
     await pSlow;
     assert.strictEqual(client.store.version, 12, 'slow pre-existing v5 response never rolled store back from v12');
 
+    // Push Off while GET in flight never marks entry bound
     mode = 'ok';
     flags.handleEvent({ event: 'gameOff5c', data: '1' });
     assert.strictEqual(client.isBound(), false);
@@ -320,7 +337,7 @@ test('BackgammonClient: roll posts current version and applies game with no extr
   const { client, flags } = makeClientWithFakes({ t });
   try {
     await client.createPracticeVsBot({ requestId: 'unit_roll_move_req_001' }).catch(() => null);
-
+    // Use explicit game bind (fake POST above returned 404 -> create returned ok:false cleanly, no crash)
     client.gameId = 'g1';
     client.store.gameId = 'g1';
     await client.getState();
@@ -335,6 +352,7 @@ test('BackgammonClient: roll posts current version and applies game with no extr
     const getsAfterRoll = t.calls.filter(c => c.method === 'GET').length;
     assert.strictEqual(getsAfterRoll, getsBeforeRoll, 'zero extra GET needed after roll success (response carries view)');
 
+    // Local legal guard: bogus move never even POSTed, version unchanged
     const lrej = await client.move({ from: -999, to: 999, die: 6 });
     assert.strictEqual(lrej.ok, false);
     assert.strictEqual(lrej.error, 'illegal_move');
@@ -342,6 +360,7 @@ test('BackgammonClient: roll posts current version and applies game with no extr
     assert.strictEqual(movePosts, 0, 'local legal guard prevented bogus move POST');
     assert.strictEqual(client.store.version, 4);
 
+    // Server-authoritative illegal move via skipLocalCheck -> HTTP 400 illegal_move, version unchanged
     const srej = await client.move({ from: -999, to: 999, die: 6 }, { skipLocalCheck: true, refresh: false });
     assert.strictEqual(srej.ok, false);
     assert.strictEqual(srej.status, 400);
@@ -351,6 +370,7 @@ test('BackgammonClient: roll posts current version and applies game with no extr
     assert.strictEqual(version, 4, 'fake server version unchanged');
     assert.strictEqual(client.store.version, 4, 'client version unchanged after illegal_move');
 
+    // Legal move from server legal list
     const m = await client.move(legalMoves[0]);
     assert.strictEqual(m.ok, true);
     assert.strictEqual(m.versionBefore, 4);
@@ -374,7 +394,7 @@ test('BackgammonClient: stale_game and viewing_roll handled by bounded re-GET (b
     if (rec.path.endsWith('/roll')) {
       rollAttempts += 1;
       if (mode === 'stale_once_then_ok' && rollAttempts === 1) {
-        serverVersion += 2;
+        serverVersion += 2; // external change happened -> our version 20 is stale, server now at 22
         return res(409, { ok: false, error: 'stale_game' });
       }
       if (mode === 'stale_forever') {
@@ -406,6 +426,7 @@ test('BackgammonClient: stale_game and viewing_roll handled by bounded re-GET (b
     client.store.gameId = 'g1';
     client._applyGame(baseGame('g1', 20, { turn: 0, dice: [] }), { source: 'seed' });
 
+    // 1) stale_game once -> re-GET fresh version -> second POST with fresh version succeeds, exactly 1 re-GET
     let r = await client.roll({ refresh: false });
     assert.strictEqual(r.ok, true);
     assert.strictEqual(r.postsSent, 2);
@@ -413,6 +434,7 @@ test('BackgammonClient: stale_game and viewing_roll handled by bounded re-GET (b
     assert.strictEqual(r.reGets, 1);
     assert.strictEqual(r.versionAfter, 23);
 
+    // 2) persistent stale_game -> bounded at 1 + maxStaleGameAttempts POSTs (never loops forever)
     mode = 'stale_forever';
     rollAttempts = 0;
     r = await client.roll({ refresh: false });
@@ -422,6 +444,7 @@ test('BackgammonClient: stale_game and viewing_roll handled by bounded re-GET (b
     assert.strictEqual(r.postsSent, 3, '1 initial + 2 bounded re-GET retries = 3 POSTs max');
     assert.strictEqual(r.reGets, 2, 're-GET count bounded by stale retry budget');
 
+    // 3) viewing_roll once (HTTP 409 with error viewing_roll not misclassified as stale_game) -> succeeds after bounded re-GET
     mode = 'viewing_once_then_ok';
     rollAttempts = 0;
     r = await client.roll({ refresh: false });
@@ -429,6 +452,7 @@ test('BackgammonClient: stale_game and viewing_roll handled by bounded re-GET (b
     assert.strictEqual(r.viewingRollRetries, 1);
     assert.strictEqual(r.staleGameRetries, 0, 'viewing_roll not counted as stale_game');
 
+    // 4) persistent viewing_roll -> bounded re-GET stops at budget, never tight-loops
     mode = 'viewing_forever';
     rollAttempts = 0;
     r = await client.roll({ refresh: false });
@@ -437,6 +461,7 @@ test('BackgammonClient: stale_game and viewing_roll handled by bounded re-GET (b
     assert.strictEqual(r.exhausted, true);
     assert.strictEqual(r.postsSent, 3, '1 initial + 2 bounded viewing_roll retries = 3 POSTs max');
 
+    // 5) Alternating stale_game + viewing_roll forever is still hard-bounded: per-type budgets stop it at <= 1 + maxStale + maxViewing POSTs
     mode = 'alternating_forever';
     rollAttempts = 0;
     r = await client.roll({ refresh: false });
@@ -456,7 +481,7 @@ test('BackgammonClient: ambiguous network error after POST re-fetches once and n
     if (rec.method === 'GET') return okBindBody(rec.link, baseGame('g1', serverVersion, { dice: [6, 1], rolled: true }));
     if (rec.path.endsWith('/roll')) {
       rollPosts += 1;
-      serverVersion += 1;
+      serverVersion += 1; // server COMMITTED the roll, but socket died before client got response
       throw new Error('socket hang up (ambiguous outcome)');
     }
     return res(404, { ok: false });
@@ -492,7 +517,7 @@ test('BackgammonClient: coalesced hint refetch handles bursts with <=1 in-flight
       boundGets += 1;
       boundInFlight += 1;
       maxBoundInFlight = Math.max(maxBoundInFlight, boundInFlight);
-      await sleep(35);
+      await sleep(35); // simulate slow loopback response so hints overlap in-flight refetch
       boundInFlight -= 1;
     }
     return okBindBody(rec.link, baseGame('g1', version));
@@ -503,18 +528,18 @@ test('BackgammonClient: coalesced hint refetch handles bursts with <=1 in-flight
     assert.strictEqual(client.isBound(), true);
     boundGets = 0;
 
-    const totalHints = 35;
-
+    const totalHints = 35; // 20 in burst 1 + 15 in burst 2
+    // Burst 1: 20 hints in the coalesce window -> 1 refetch after window
     for (let i = 0; i < 20; i++) {
       version += 1;
       push.emit('event', { event: 'gameHint5c', data: '1', id: String(200 + i), epoch: push.epoch });
     }
-
+    // Stale-epoch hints injected in the middle -> ignored, do not schedule extra refetches
     for (let i = 0; i < 5; i++) {
       push.emit('event', { event: 'gameHint5c', data: '1', id: 'stale' + i, epoch: push.epoch - 1 });
     }
-    await sleep(60);
-
+    await sleep(60); // refetch 1 now in flight (35ms response underway / overlapping tail)
+    // Burst 2: 15 more hints while refetch is in flight or finishing -> collapse into at most 1 queued follow-up
     for (let i = 0; i < 15; i++) {
       version += 1;
       push.emit('event', { event: 'gameHint5c', data: '1', id: String(300 + i), epoch: push.epoch });
@@ -547,7 +572,7 @@ test('BackgammonClient: push Off fallback poller uses unbound session-cookie GET
       lastPeerSeq = rec.seq;
       return okBindBody(rec.link, g);
     }
-    return res(200, { ok: true, game: g });
+    return res(200, { ok: true, game: g }); // unbound OR silent-refusal: 200 body without headers
   });
 
   const flags = new PushFlags({ fallbackCadenceMs: { game5c: 50, account: 60000, lounge: 60000, notice: 60000 } });
@@ -561,21 +586,23 @@ test('BackgammonClient: push Off fallback poller uses unbound session-cookie GET
     assert.strictEqual(flags.activeFallbackCount(), 0, 'push On + verified bind -> 0 fallback timers');
     assert.strictEqual(ledger.activeRenewalTimers(), 1);
 
+    // Push Off: renewal stops IMMEDIATELY, exactly ONE fallback poller starts
     flags.handleEvent({ event: 'gameOff5c', data: '1' });
     assert.strictEqual(ledger.activeRenewalTimers(), 0, 'lease renewals stopped immediately on gameOff5c');
     assert.strictEqual(flags.activeFallbackCount(), 1, 'exactly 1 fallback timer on gameOff5c');
-    flags.handleEvent({ event: 'gameOff5c', data: '1' });
+    flags.handleEvent({ event: 'gameOff5c', data: '1' }); // duplicate Off must not multiply timers
     assert.strictEqual(flags.activeFallbackCount(), 1);
 
-    await sleep(60);
+    // External server version advances with ZERO hints -> fallback poll converges client state
+    await sleep(60); // let at least one scheduled tick run
     const callsBeforeExternal = t.calls.length;
-    version = 12;
+    version = 12; // opponent/bot action while push Off (simulated locally, 0 gameHint5c emitted)
     const converged = await waitUntil(() => client.store.version >= 12, 2000);
     assert.strictEqual(converged, true, 'fallback poller converged version to 12 without any hints');
 
     const fallbackRequests = t.stats.requests.slice(-8).filter(r => r.method === 'GET');
     assert.ok(t.calls.length > callsBeforeExternal);
-
+    // Verify explicit pollOnce + all fallback GETs sent zero bind headers
     const beforeExplicit = t.calls.length;
     const pr = await client.pollOnce();
     assert.strictEqual(pr.skipped, false);
@@ -586,6 +613,7 @@ test('BackgammonClient: push Off fallback poller uses unbound session-cookie GET
     assert.strictEqual(lastCall.link, null, 'no X-Table-Link sent on fallback poll');
     assert.strictEqual(lastCall.seq, null, 'no X-Game-Seq sent on fallback poll');
 
+    // In-flight dedup on concurrent pollOnce while slow GET pending (deterministic)
     {
       const prevHandlerGet = t.calls.length;
       let releaseSlowGet;
@@ -597,7 +625,7 @@ test('BackgammonClient: push Off fallback poller uses unbound session-cookie GET
       };
       const p1 = client.pollOnce();
       await waitUntil(() => typeof releaseSlowGet === 'function', 1000);
-      const p2Result = await client.pollOnce();
+      const p2Result = await client.pollOnce(); // concurrent tick while first poll in flight
       assert.strictEqual(p2Result.skipped, true);
       assert.strictEqual(p2Result.reason, 'in_flight');
       holdUnbound = false;
@@ -608,6 +636,7 @@ test('BackgammonClient: push Off fallback poller uses unbound session-cookie GET
       assert.strictEqual(client.stats.maxConcurrentFallbackGets, 1, 'fallback GETs never overlap');
     }
 
+    // gameOn5c flag alone does NOT drop fallback before rebind headers verified:
     let releaseRebind;
     const origGet = t.get.bind(t);
     let holdNext = false;
@@ -660,7 +689,7 @@ test('BackgammonClient: header-less 200 refusal recovery via bounded re-probe ke
     assert.strictEqual(flags.activeFallbackCount(), 1, 'fallback active during header-loss');
     assert.strictEqual(ledger.activeReprobeTimers(), 1, 'bounded re-probe timer armed (one max)');
 
-    acceptBind = true;
+    acceptBind = true; // server push recovered (before any SSE Off pulse)
     const recovered = await waitUntil(() => client.isBound() && flags.activeFallbackCount() === 0, 2500);
     assert.strictEqual(recovered, true, 'bounded re-probe recovered verified binding and stopped fallback');
     assert.strictEqual(flags.degraded.has('game5c'), false);
@@ -706,6 +735,9 @@ test('BackgammonClient: 401 on read/action blocks fallback polling immediately a
   assert.strictEqual(checkerCount(g, 1), 15);
 });
 
+// ---------------------------------------------------------------------------
+// BUILD RUN 5 — Doubling cube core + pure state parser unit tests (offline, zero sockets)
+// ---------------------------------------------------------------------------
 const { cubeState, cubeOfferedToMe } = require('../backgammon-core.cjs');
 
 test('cubeState + cubeOfferedToMe parse numeric/object/absent offer shapes defensively', () => {
@@ -816,6 +848,7 @@ test('BackgammonClient cube actions hit /double /accept /decline with version+re
     assert.strictEqual(rOffer.cube.pendingOffer, true);
     assert.strictEqual(rOffer.cube.offer.value, 2);
 
+    // One requestId per call
     mode = 'cannot_double';
     const cBefore = t.calls.filter(c => c.method === 'POST' && c.path.endsWith('/double')).length;
     const rNo = await client.double({ refresh: false });
@@ -828,24 +861,28 @@ test('BackgammonClient cube actions hit /double /accept /decline with version+re
     assert.strictEqual(cAfterPosts.length - cBefore, 1);
     assert.notStrictEqual(cAfterPosts[cAfterPosts.length - 1].body.requestId, dPosts1[0].body.requestId, 'new requestId per call');
 
+    // invalid requestId rejected locally without POST
     const beforeInv = t.calls.filter(c => c.method === 'POST').length;
     const rInv = await client.double({ requestId: 'bad' });
     assert.strictEqual(rInv.ok, false);
     assert.strictEqual(rInv.error, 'invalid_request_id');
     assert.strictEqual(t.calls.filter(c => c.method === 'POST').length, beforeInv);
 
+    // stale_game bounded retry -> 200
     mode = 'stale_then_ok';
     state.game = { ...state.game, version: 6, doubleOffer: null };
     const rStale = await client.double();
     assert.strictEqual(rStale.ok, true, 'stale_game retried after re-GET: ' + JSON.stringify(rStale));
     assert.strictEqual(rStale.staleGameRetries, 1);
 
+    // viewing_roll bounded retry -> 200
     mode = 'viewing_then_ok';
     state.game = { ...state.game, version: 8, doubleOffer: null };
     const rView = await client.double({ maxViewingRollAttempts: 3 });
     assert.strictEqual(rView.ok, true, 'viewing_roll retried after re-GET: ' + JSON.stringify(rView));
     assert.strictEqual(rView.viewingRollRetries, 1);
 
+    // acceptDouble -> /accept, no_double_offer verbatim without retry, then cube=2 owner 1
     const rAccNo = await client.acceptDouble();
     assert.strictEqual(rAccNo.ok, false);
     assert.strictEqual(rAccNo.status, 409);
@@ -860,6 +897,7 @@ test('BackgammonClient cube actions hit /double /accept /decline with version+re
     assert.strictEqual(accPosts.length, 2);
     assert.ok(accPosts.every(p => p.body.requestId && typeof p.body.version === 'number'));
 
+    // declineDouble -> /decline, no_double_offer verbatim, then finished winner offerer
     const rDecNo = await client.declineDouble();
     assert.strictEqual(rDecNo.ok, false);
     assert.strictEqual(rDecNo.error, 'no_double_offer');

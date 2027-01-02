@@ -1,4 +1,5 @@
 'use strict';
+// Offline unit tests for Dominoes core helpers/guards + TUI snake chain/hand/controller/lobby key. Zero sockets.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -72,6 +73,7 @@ function sampleDrawGame(overrides = {}) {
   };
 }
 
+// Offline transport simulating domino-server's exact envelope: 200 {game} WITHOUT ok:true, errors {ok:false,error}.
 function makeFakeServerTransport(initialGame, applyFn = null) {
   let cur = JSON.parse(JSON.stringify(initialGame));
   const calls = { gets: [], posts: [] };
@@ -81,7 +83,7 @@ function makeFakeServerTransport(initialGame, applyFn = null) {
     stats: { loginCount: 0 },
     calls,
     setGame(g) {
-
+      // Server versions are monotonic: bump above current to simulate a real new server state.
       const next = JSON.parse(JSON.stringify(g));
       next.version = Math.max(Number(next.version) || 0, Number(cur.version) + 1);
       cur = next;
@@ -161,6 +163,7 @@ test('Dominoes core create body bounds, practice-only guard, requestId, routes/k
   assert.equal(chainTouchingValid([[2, 5], [4, 3]]), false);
   assert.equal(tileCell([3, 5]), '[3|5]');
 
+  // pass tracking: pass (+1, turn changes only), draw resets, play resets
   const g0 = { id: 'g', turn: 0, chain: [[1, 2]], pool: 5, passes: undefined };
   const g1 = { ...g0, turn: 1 };
   assert.equal(trackConsecutivePasses(g0, g1, 0), 1);
@@ -183,8 +186,8 @@ test('Dominoes core create body bounds, practice-only guard, requestId, routes/k
   assert.equal(typeof c._onFallbackTick, 'function', 'inherits fallback poller');
   assert.equal(typeof c.bindChat, 'function');
   assert.equal(typeof c.sendChat, 'function');
-
-  assert.throws(() => new DominoesClient({ baseUrl: 'https://369tables.app', cookieFile: '/tmp/x.json' }), /staging-only/);
+  // Non-staging baseUrl refused by inherited staging guard.
+  assert.throws(() => new DominoesClient({ baseUrl: 'https://369tables.app', cookieFile: '/tmp/x.json' }), /origin policy/);
 });
 
 test('DominoesClient local guards make 0 POSTs; {game} envelope without ok:true works; retries bounded', async () => {
@@ -209,12 +212,14 @@ test('DominoesClient local guards make 0 POSTs; {game} envelope without ok:true 
   c.gameId = g.id;
   c.store.gameId = g.id;
 
+  // Local guards with 0 POSTs
   const r1 = await c.play(0, 'left', { gameId: g.id });
-  assert.equal(r1.ok, true);
+  assert.equal(r1.ok, true); // (0,'left') is legal in sample
   assert.equal(r1.postsSent, 1);
   assert.equal(t.calls.posts.length, 1);
   assert.deepEqual(t.calls.posts[0].body, { version: 12, index: 0, end: 'left' });
 
+  // Now turn=1 (not our turn, legal=[]) — local pass/draw guards on turn or pool
   t.setGame({ ...g, turn: 0, legal: [{ index: 3, end: 'left' }], pool: 5 });
   let before = t.calls.posts.length;
   const badDraw = await c.draw({ gameId: g.id, unboundRefresh: true });
@@ -233,6 +238,7 @@ test('DominoesClient local guards make 0 POSTs; {game} envelope without ok:true 
   assert.equal(badPlayEnd.postsSent, 0);
   assert.equal(t.calls.posts.length, before);
 
+  // pool > 0, no legal -> pass locally rejected pool_not_empty, draw allowed
   t.setGame({ ...g, turn: 0, legal: [], pool: 4 });
   const passPool = await c.pass({ gameId: g.id, unboundRefresh: true });
   assert.equal(passPool.ok, false);
@@ -240,6 +246,7 @@ test('DominoesClient local guards make 0 POSTs; {game} envelope without ok:true 
   assert.equal(passPool.postsSent, 0);
   assert.equal(t.calls.posts.length, before);
 
+  // pool === 0, no legal -> draw locally rejected pool_empty, pass allowed
   t.setGame({ ...g, turn: 0, legal: [], pool: 0 });
   const drawEmpty = await c.draw({ gameId: g.id, unboundRefresh: true });
   assert.equal(drawEmpty.error, 'pool_empty');
@@ -249,11 +256,13 @@ test('DominoesClient local guards make 0 POSTs; {game} envelope without ok:true 
   assert.equal(t.calls.posts[t.calls.posts.length - 1].path, '/api/369tables/dominoes/' + g.id + '/pass');
   assert.deepEqual(t.calls.posts[t.calls.posts.length - 1].body, { version: okPass.versionBefore });
 
+  // play by index only (end omitted) picks matching legal end
   t.setGame({ ...g, turn: 0, legal: [{ index: 2, end: 'right' }, { index: 1, end: 'left' }], pool: 9 });
   const pByIdx = await c.play(2, { gameId: g.id, unboundRefresh: true });
   assert.equal(pByIdx.ok, true);
   assert.deepEqual(t.calls.posts[t.calls.posts.length - 1].body, { version: pByIdx.versionBefore, index: 2, end: 'right' });
 
+  // fetchAuthoritativeGame handles {game} without ok
   const f = await c.fetchAuthoritativeGame(g.id);
   assert.equal(f.ok, true);
   assert.equal(f.game.id, g.id);
@@ -261,6 +270,7 @@ test('DominoesClient local guards make 0 POSTs; {game} envelope without ok:true 
   assert.equal(sh.ok, true);
   assert.equal(sh.mode, 'draw');
 
+  // 121-char chat rejected locally with 0 POSTs
   before = t.calls.posts.length;
   const longChat = await c.sendChat('x'.repeat(121));
   assert.equal(longChat.ok, false);
@@ -268,6 +278,7 @@ test('DominoesClient local guards make 0 POSTs; {game} envelope without ok:true 
   assert.equal(longChat.local, true);
   assert.equal(t.calls.posts.length, before);
 
+  // animation_in_progress retried once then succeeds (bounded retry + re-GET)
   const t2 = makeFakeServerTransport({ ...g, version: 20 });
   const c2 = offlineClient(t2);
   t2.queuePost({ status: 409, json: { ok: false, error: 'animation_in_progress' } });
@@ -277,6 +288,7 @@ test('DominoesClient local guards make 0 POSTs; {game} envelope without ok:true 
   assert.equal(ar.animationRetries, 1);
   assert.equal(ar.postsSent, 2);
 
+  // stale_game retried after re-GET with fresh version
   const t3 = makeFakeServerTransport({ ...g, version: 30 });
   const c3 = offlineClient(t3);
   t3.queuePost({ status: 409, json: { ok: false, error: 'stale_game' } });
@@ -310,14 +322,17 @@ test('renderDominoes: chain ends, touching [a|b] cells, snake turn alignment, ha
   assert.ok(/tiles:\d+/.test(joined), 'opponent tile counts present');
   assert.ok(joined.includes('BotB: gl hf'), 'chat pane message rendered');
 
+  // Star on legal end marker when selected hand tile (index 0 -> [4,2]) plays on left end (legal has end:'left' for index 0)
   const snake = buildChainSnakeRows(g.chain, { width: 74, leftPlayable: true, rightPlayable: false, maxCols: 10 });
   assert.ok(snake.lines[0].includes('<L:2*'), 'left end marked * when selected tile can play left');
   assert.ok(snake.lines[snake.rowsData.length - 1].includes('R:4>'), 'right end R:4> marker without star when not playable');
   assert.equal(snake.adjacentTouching, true);
 
+  // Cursor change changes output
   const out2 = renderDominoes({ game: g, legal: g.legal, cardCursor: 1 }, { cols: 100, rows: 30, ascii: true, noColor: true });
   assert.notEqual(out, out2);
 
+  // Empty chain render still has L/R markers and valid grid
   const emptyOut = renderDominoes({ game: sampleDrawGame({ chain: [] }) }, { cols: 80, rows: 24, ascii: true, noColor: true });
   assert.match(emptyOut, /<L:-/);
   assert.match(emptyOut, /R:->/);
@@ -325,20 +340,21 @@ test('renderDominoes: chain ends, touching [a|b] cells, snake turn alignment, ha
   assert.equal(emptyOut.split('\n').length, 24);
   for (const l of emptyOut.split('\n')) assert.equal(Array.from(l).length, 80);
 
+  // Snake turn geometry check: long chain with maxCols=5 -> vertical turn column values match and horizontal neighbors touch
   const longChain = [];
   for (let i = 0; i < 17; i++) longChain.push(i === 0 ? [6, 3] : [(longChain[i - 1][1]), (longChain[i - 1][1] + i) % 7]);
-
+  // Fix chain to be strictly touching by construction:
   longChain.length = 0;
   let curEnd = 4;
   for (let i = 0; i < 17; i++) { const next = (curEnd * 3 + i + 1) % 7; longChain.push([curEnd, next]); curEnd = next; }
   assert.equal(chainTouchingValid(longChain), true);
   const sn = buildChainSnakeRows(longChain, { width: 60, maxCols: 5, connectors: true });
   assert.equal(sn.rowsData.length, 4, '17 tiles at 5 per row -> 4 snake rows');
-
+  // Check horizontal touching on each row's bodyStr across adjacent non-blank slots
   for (const rd of sn.rowsData) {
     const slotsTiles = rd.slots.filter(s => s.trim().length > 0);
     for (let i = 1; i < slotsTiles.length; i++) {
-
+      // bodyStr slots are contiguous cellW strings; compare last numeric half of slot i-1 with first numeric half of slot i
       const prevCell = rd.slots.filter(s => s.trim())[i - 1];
       const nextCell = rd.slots.filter(s => s.trim())[i];
       const m1 = /\|(\d+)\]$/.exec(prevCell);
@@ -346,7 +362,7 @@ test('renderDominoes: chain ends, touching [a|b] cells, snake turn alignment, ha
       assert.ok(m1 && m2 && m1[1] === m2[1], `adjacent slots touch on row ${rd.r}: ${prevCell} ${nextCell}`);
     }
   }
-
+  // Check vertical turn alignment: last slot of row r and corresponding turning slot of row r+1 share identical half value
   for (let r = 0; r < sn.rowsData.length - 1; r++) {
     const rowA = sn.rowsData[r];
     const rowB = sn.rowsData[r + 1];
@@ -355,10 +371,10 @@ test('renderDominoes: chain ends, touching [a|b] cells, snake turn alignment, ha
     const halfCharA = rowA.line[sn.prefixW + turnSlot * sn.cellW + halfOffset];
     const halfCharB = rowB.line[sn.prefixW + turnSlot * sn.cellW + halfOffset];
     assert.equal(halfCharA, halfCharB, `snake turn column values match between row ${r} and ${r + 1}`);
-
+    // Connector '|' in sn.lines[2*r+1] sits at that exact column
     assert.equal(sn.lines[2 * r + 1][sn.prefixW + turnSlot * sn.cellW + halfOffset], '|');
   }
-
+  // Connector '|' lines sit in gaps between snake row lines and point at turn column
   assert.equal(sn.lines.length, sn.rowsData.length * 2 - 1);
   assert.equal(sn.lines[1][sn.prefixW + (sn.perRow - 1) * sn.cellW + 3], '|');
 });
@@ -382,6 +398,7 @@ test('renderDominoes compact degrade exact grids (ascii/noColor/default) + non-d
     }
   }
 
+  // Chickenfoot + Mexican views render exact grids
   const cf = {
     ...sampleDrawGame(),
     mode: 'chickenfoot', starter: 9, round: 1, rounds: 1, activeFoot: 0, scores: [0, 0], roundOver: false,
@@ -431,12 +448,14 @@ test('createDominoesScreen controller: cursor, end cycling, Enter play(index,end
   assert.equal(op.ok, true);
   assert.equal(op.bound, true);
 
+  // cursor on index 0 has legal ends left & right; move target selection -> 'right', Enter plays (0,'right')
   assert.equal(scr.state.cardCursor, 0);
   await scr.handleKey({ type: 'key', name: 'down' });
   assert.equal(scr.state.moveIndex, 1);
   await scr.handleKey({ type: 'key', name: 'enter' });
   assert.deepEqual(calls.plays[0], [0, 'right']);
 
+  // Move card cursor right to tile index 3 ([1,1], legal on 'left') and play with Enter -> (3,'left')
   await scr.handleKey({ type: 'key', name: 'right' });
   assert.equal(scr.state.cardCursor, 1);
   await scr.handleKey({ type: 'key', name: 'right' });
@@ -445,6 +464,7 @@ test('createDominoesScreen controller: cursor, end cycling, Enter play(index,end
   await scr.handleKey({ type: 'key', name: 'enter' });
   assert.deepEqual(calls.plays[1], [3, 'left']);
 
+  // Tile 1 ([5,0]) is NOT in legal -> Enter makes 0 extra play calls
   const playCount = calls.plays.length;
   await scr.handleKey({ type: 'key', name: 'left' });
   assert.equal(scr.state.cardCursor, 2);
@@ -456,6 +476,7 @@ test('createDominoesScreen controller: cursor, end cycling, Enter play(index,end
   await scr.handleKey({ type: 'key', name: 'char', ch: 'p' });
   assert.equal(calls.passes, 1);
 
+  // Chat compose, Esc cancels compose WITHOUT leaving to lobby
   await scr.handleKey({ type: 'key', name: 'char', ch: 'c' });
   assert.equal(scr.state.composing, true);
   await scr.handleKey({ type: 'key', name: 'char', ch: 'x' });
@@ -498,10 +519,12 @@ test('Lobby D key chooses Dominoes (d stays DMs), D menu/newGame/openGame wiring
   assert.equal(calls.newGame.length, 1);
   assert.equal(calls.newGame[0].kind, 'dominoes');
 
+  // lowercase d still opens DMs (not Dominoes)
   await scr.handleKey({ type: 'key', name: 'char', ch: 'd' });
   assert.equal(calls.openDm, 1);
   assert.equal(calls.newGame.length, 1);
 
+  // Enter on a waiting dominoes free practice table opens via ctx.openGame('dominoes', id)
   scr.state.focus = 'tables';
   scr.state.waitingTables = [{ id: 'domwait1', key: 'dominoes:domwait1', kind: 'dominoes', title: 'Dominoes practice', practice: true, buyIn: 0, mine: false }];
   scr.state.selected.tables = 0;
@@ -510,6 +533,7 @@ test('Lobby D key chooses Dominoes (d stays DMs), D menu/newGame/openGame wiring
   assert.equal(calls.openGame[0].kind, 'dominoes');
   assert.equal(calls.openGame[0].id, 'domwait1');
 
+  // Enter on own active dominoes game in My games pane
   scr.state.focus = 'mygames';
   scr.state.waitingTables = [];
   scr.state.yourTurnGames = [{ id: 'dommy1', key: 'dominoes:dommy1', kind: 'dominoes' }];
@@ -522,6 +546,7 @@ test('Lobby D key chooses Dominoes (d stays DMs), D menu/newGame/openGame wiring
   const lOut = renderLobby(scr.state, { cols: 80, rows: 24, noColor: true, ascii: true });
   assert.ok(lOut.includes('D:Dominoes'), 'lobby footer documents D:Dominoes');
 
+  // App-level newGame/openGame('dominoes') offline routing
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dom-tui-unit-'));
   fs.chmodSync(tmpDir, 0o700);
   const g = sampleDrawGame({ id: 'appdom1234567890123456789' });
@@ -556,7 +581,7 @@ test('Lobby D key chooses Dominoes (d stays DMs), D menu/newGame/openGame wiring
     const frame = app.render();
     assert.equal(frame.split('\n').length, 24);
     for (const l of frame.split('\n')) assert.equal(Array.from(l).length, 80);
-
+    // Lobby route with ctx key simulation
     await app.goLobby({ skipRefresh: true });
     assert.equal(app.state.screenId, 'lobby');
     const r2 = await app.openGame('dominoes', g.id, { client: fakeDomClient });

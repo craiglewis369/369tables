@@ -429,6 +429,8 @@ function createAppController(opts = {}) {
     if (sharedAgClient) return sharedAgClient;
     const { AggravationClient } = require('./aggravation-core.cjs');
     sharedAgClient = new AggravationClient({
+          baseUrl: backend.baseUrl,
+          allowLive: !backend.isStaging,
       core: backend.core || null,
       transport: backend.transport,
       session: backend.session,
@@ -456,6 +458,8 @@ function createAppController(opts = {}) {
     if (sharedRjClient) return sharedRjClient;
     const { RollingJokersClient } = require('./rolling-jokers-core.cjs');
     sharedRjClient = new RollingJokersClient({
+          baseUrl: backend.baseUrl,
+          allowLive: !backend.isStaging,
       core: backend.core || null,
       transport: backend.transport,
       session: backend.session,
@@ -484,6 +488,8 @@ function createAppController(opts = {}) {
     const { DominoesClient } = require('./dominoes-core.cjs');
 
     sharedDomClient = new DominoesClient({
+          baseUrl: backend.baseUrl,
+          allowLive: !backend.isStaging,
       core: backend.core || null,
       transport: backend.transport,
       session: backend.session,
@@ -510,11 +516,12 @@ function createAppController(opts = {}) {
 
   let sharedStratClient = null;
   function getStrategoClient() {
-    if (!backend.isStaging) return null;
     if (sharedStratClient) return sharedStratClient;
     const { StrategoClient } = require('./stratego-core.cjs');
 
     sharedStratClient = new StrategoClient({
+          baseUrl: backend.baseUrl,
+          allowLive: !backend.isStaging,
       core: backend.core || null,
       transport: backend.transport,
       session: backend.session,
@@ -524,12 +531,6 @@ function createAppController(opts = {}) {
 
   async function openStrategoScreenFor(client, gameId, options = {}) {
     if (state.closed) return { ok: false, error: 'app_closed' };
-    if (!backend.isStaging) {
-      const msg = 'Stratego TTY screen is local-server-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
-      const lobby = screens.lobby;
-      if (lobby) { lobby.state.statusLine = msg; requestRender(); }
-      return { ok: false, error: 'stratego_staging_only', message: msg, postsSent: 0 };
-    }
     if (!client) client = getStrategoClient();
     if (!client) return { ok: false, error: 'stratego_client_unavailable', postsSent: 0 };
     state.helpTopic = null;
@@ -556,11 +557,12 @@ function createAppController(opts = {}) {
 
   let sharedSolClient = null;
   function getSolitaireClient() {
-    if (!backend.isStaging) return null;
     if (sharedSolClient) return sharedSolClient;
     const { SolitaireClient } = require('./solitaire-core.cjs');
 
     sharedSolClient = new SolitaireClient({
+          baseUrl: backend.baseUrl,
+          allowLive: !backend.isStaging,
       transport: backend.transport,
       session: backend.session,
       reconnect: false,
@@ -570,12 +572,6 @@ function createAppController(opts = {}) {
 
   async function openSolitaireScreenFor(client, gameId, options = {}) {
     if (state.closed) return { ok: false, error: 'app_closed' };
-    if (!backend.isStaging) {
-      const msg = 'Solitaire TTY screen is local-server-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
-      const lobby = screens.lobby;
-      if (lobby) { lobby.state.statusLine = msg; requestRender(); }
-      return { ok: false, error: 'solitaire_staging_only', message: msg, postsSent: 0 };
-    }
     if (!client) client = getSolitaireClient();
     if (!client) return { ok: false, error: 'solitaire_client_unavailable', postsSent: 0 };
     state.helpTopic = null;
@@ -601,7 +597,6 @@ function createAppController(opts = {}) {
 
   let sharedBlackjackClient = null;
   function getBlackjackClient() {
-    if (!backend.isStaging) return null;
     if (sharedBlackjackClient) return sharedBlackjackClient;
     const { BlackjackClient } = require('./blackjack-core.cjs');
     sharedBlackjackClient = new BlackjackClient({ transport: backend.transport, session: backend.session, reconnect: false });
@@ -611,12 +606,6 @@ function createAppController(opts = {}) {
   async function openBlackjackScreenFor(client, gameId, options = {}) {
     const opts = options || {};
     if (state.closed) return { ok: false, error: 'app_closed', postsSent: 0 };
-    if (!backend.isStaging) {
-      const msg = 'Blackjack TTY screen is local-server-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
-      const lobby = screens.lobby;
-      if (lobby) { lobby.state.statusLine = msg; requestRender(); }
-      return { ok: false, error: 'blackjack_staging_only', message: msg, postsSent: 0 };
-    }
     if (!client) client = opts.client || getBlackjackClient();
     if (!client) return { ok: false, error: 'blackjack_client_unavailable', postsSent: 0 };
     state.helpTopic = null;
@@ -646,11 +635,12 @@ function createAppController(opts = {}) {
 
   let sharedChessMultiClient = null;
   function getChessMultiClient() {
-    if (!backend.isStaging) return null;
     if (sharedChessMultiClient) return sharedChessMultiClient;
     const { ChessMultiClient } = require('./chess-multi-core.cjs');
 
     sharedChessMultiClient = new ChessMultiClient({
+          baseUrl: backend.baseUrl,
+          allowLive: !backend.isStaging,
       transport: backend.transport,
       session: backend.session,
       reconnect: false,
@@ -661,12 +651,6 @@ function createAppController(opts = {}) {
   async function openChessMultiScreenFor(client, gameId, options = {}) {
     const opts = options || {};
     if (state.closed) return { ok: false, error: 'app_closed', postsSent: 0 };
-    if (!backend.isStaging) {
-      const msg = 'Chess-Multi TTY screen is local-server-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
-      const lobby = screens.lobby;
-      if (lobby) { lobby.state.statusLine = msg; requestRender(); }
-      return { ok: false, error: 'chess_multi_staging_only', message: msg, postsSent: 0 };
-    }
     if (!opts.handle) {
       if (!client) client = opts.client || getChessMultiClient();
       if (!client) return { ok: false, error: 'chess_multi_client_unavailable', postsSent: 0 };
@@ -753,12 +737,6 @@ function createAppController(opts = {}) {
   async function newGame(kind, options = {}) {
     const opts = (options && typeof options === 'object') ? options : {};
     if (kind === 'blackjack') {
-      if (!backend.isStaging) {
-        const msg = 'Blackjack TTY is local-server-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
-        const lobby = screens.lobby;
-        if (lobby) { lobby.state.statusLine = msg; requestRender(); }
-        return { ok: false, error: 'blackjack_staging_only', message: msg, postsSent: 0 };
-      }
       const client = opts.client || getBlackjackClient();
       try { if (!client.me || client.admin === null || client.admin === undefined) await client.list({ bind: false, ensurePush: false }); } catch (_) {}
       const name = opts.name || ('BJ TTY ' + new Date().toISOString().slice(11, 19));
@@ -786,12 +764,6 @@ function createAppController(opts = {}) {
       return { ok: Boolean(opened.ok), gameId: gid, joinResult: jr, buyinResult: br, ...opened };
     }
     if (kind === 'chess-multi') {
-      if (!backend.isStaging) {
-        const msg = 'Chess-Multi TTY is local-server-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
-        const lobby = screens.lobby;
-        if (lobby) { lobby.state.statusLine = msg; requestRender(); }
-        return { ok: false, error: 'chess_multi_staging_only', message: msg, postsSent: 0 };
-      }
       const client = opts.client || getChessMultiClient();
       const playerCount = opts.playerCount !== undefined ? opts.playerCount : 3;
       const bots = opts.bots !== undefined ? opts.bots : 2;
@@ -814,12 +786,6 @@ function createAppController(opts = {}) {
       return { ok: Boolean(opened.ok), gameId: gid, ...opened };
     }
     if (kind === 'solitaire') {
-      if (!backend.isStaging) {
-        const msg = 'Solitaire TTY is local-server-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
-        const lobby = screens.lobby;
-        if (lobby) { lobby.state.statusLine = msg; requestRender(); }
-        return { ok: false, error: 'solitaire_staging_only', message: msg, postsSent: 0 };
-      }
       const client = opts.client || getSolitaireClient();
       let r;
       try {
@@ -844,12 +810,6 @@ function createAppController(opts = {}) {
       return { ok: true, gameId: gid, ...opened };
     }
     if (kind === 'stratego') {
-      if (!backend.isStaging) {
-        const msg = 'Stratego TTY is local-server-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
-        const lobby = screens.lobby;
-        if (lobby) { lobby.state.statusLine = msg; requestRender(); }
-        return { ok: false, error: 'stratego_staging_only', message: msg, postsSent: 0 };
-      }
       const client = opts.client || getStrategoClient();
       let r;
       try {
@@ -1418,7 +1378,6 @@ async function runLineMode(opts = {}) {
 
   let lineBankClient = null;
   function getLineBankClient() {
-    if (!backend.isStaging) return null;
     if (!lineBankClient) {
       lineBankClient = new BankClient({
         baseUrl: backend.baseUrl,
@@ -1659,7 +1618,7 @@ async function runLineMode(opts = {}) {
       }
       if (cmd === 'cleanup') {
         if (!backend.isStaging) {
-          line('cleanup skipped: staging-only (' + backend.baseUrl + ' != ' + STAGING_ORIGIN + ')');
+          line('cleanup: transport origin policy blocked (' + backend.baseUrl + ')');
         } else if (rest[0] === 'backgammon' || rest[0] === 'chess') {
           const kind = rest[0];
           const gid = rest[1];
@@ -1686,7 +1645,7 @@ async function runLineMode(opts = {}) {
 
       if (cmd === 'bank') {
         const bc = getLineBankClient();
-        if (!bc) { line('Bank: unavailable — bank-core BankClient is staging-only (' + backend.baseUrl + ' != ' + STAGING_ORIGIN + ').'); promptIfTty(); return; }
+        if (!bc) { line('Bank: unavailable (client init failed).'); promptIfTty(); return; }
         const subB = String(rest[0] || '').toLowerCase();
         if (!subB || subB === 'show' || subB === 'balance') {
           const r = await bc.getBank();
@@ -1778,6 +1737,8 @@ async function runLineMode(opts = {}) {
         const { AggravationClient } = require('./aggravation-core.cjs');
         if (!backend._lineAggravationClient) {
           backend._lineAggravationClient = new AggravationClient({
+            baseUrl: backend.baseUrl,
+            allowLive: !backend.isStaging,
             core: backend.core || null,
             transport: backend.transport,
             session: backend.session,
@@ -1854,6 +1815,8 @@ async function runLineMode(opts = {}) {
         const { RollingJokersClient, normalizeDrawSource, cardFaceLabel } = require('./rolling-jokers-core.cjs');
         if (!backend._lineRjClient) {
           backend._lineRjClient = new RollingJokersClient({
+            baseUrl: backend.baseUrl,
+            allowLive: !backend.isStaging,
             core: backend.core || null,
             transport: backend.transport,
             session: backend.session,
@@ -1946,6 +1909,8 @@ async function runLineMode(opts = {}) {
         const { DominoesClient, MODES, chainEndsOf } = require('./dominoes-core.cjs');
         if (!backend._lineDominoesClient) {
           backend._lineDominoesClient = new DominoesClient({
+            baseUrl: backend.baseUrl,
+            allowLive: !backend.isStaging,
             core: backend.core || null,
             transport: backend.transport,
             session: backend.session,
@@ -2068,16 +2033,13 @@ async function runLineMode(opts = {}) {
       }
 
       if (cmd === 'stratego' || cmd === 'strat') {
-        if (!backend.isStaging) {
-          line('Stratego line commands are staging-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).');
-          promptIfTty();
-          return;
-        }
         const { StrategoClient, DEFAULT_ARMY } = require('./stratego-core.cjs');
         const { parseMoveInput } = require('./tui/screens/stratego.cjs');
         const { coordName: coordNameSafe } = require('./stratego-core.cjs');
         if (!backend._lineStrategoClient) {
           backend._lineStrategoClient = new StrategoClient({
+            baseUrl: backend.baseUrl,
+            allowLive: !backend.isStaging,
             core: backend.core || null,
             transport: backend.transport,
             session: backend.session,
@@ -2208,14 +2170,11 @@ async function runLineMode(opts = {}) {
       }
 
       if (cmd === 'solitaire' || cmd === 'sol') {
-        if (!backend.isStaging) {
-          line('Solitaire line commands are staging-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).');
-          promptIfTty();
-          return;
-        }
         const { SolitaireClient, parseSolitaireMoveSpec } = require('./solitaire-core.cjs');
         if (!backend._lineSolitaireClient) {
           backend._lineSolitaireClient = new SolitaireClient({
+            baseUrl: backend.baseUrl,
+            allowLive: !backend.isStaging,
             transport: backend.transport,
             session: backend.session,
             reconnect: false,
@@ -2334,14 +2293,11 @@ async function runLineMode(opts = {}) {
       }
 
       if (cmd === 'multi' || cmd === 'chess-multi' || cmd === 'cm') {
-        if (!backend.isStaging) {
-          line('Chess-Multi line commands are staging-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).');
-          promptIfTty();
-          return;
-        }
         const { ChessMultiClient } = require('./chess-multi-core.cjs');
         if (!backend._lineChessMultiClient) {
           backend._lineChessMultiClient = new ChessMultiClient({
+            baseUrl: backend.baseUrl,
+            allowLive: !backend.isStaging,
             transport: backend.transport,
             session: backend.session,
             reconnect: false,
@@ -2479,11 +2435,6 @@ async function runLineMode(opts = {}) {
       }
 
       if (cmd === 'blackjack' || cmd === 'bj') {
-        if (!backend.isStaging) {
-          line('Blackjack line commands are staging-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).');
-          promptIfTty();
-          return;
-        }
         const { BlackjackClient, cardLabel } = require('./blackjack-core.cjs');
         if (!backend._lineBlackjackClient) {
           backend._lineBlackjackClient = new BlackjackClient({ transport: backend.transport, session: backend.session, reconnect: false });

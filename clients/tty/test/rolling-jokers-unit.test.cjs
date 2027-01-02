@@ -1,4 +1,5 @@
 'use strict';
+// Offline unit tests for Rolling Jokers core helpers + TUI card-tile renderer/controller. Zero sockets.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -115,18 +116,21 @@ test('renderRollingJokers: 7-wide hand tiles, rank+suit glyphs, playable markers
   assert.ok(joined.includes('+-----+'), '7-wide card tile border +-----+ present');
   assert.ok(joined.includes('A'), 'ace rank rendered');
   assert.ok(joined.includes('S'), 'ascii suit rendered');
-  assert.match(joined, /\*/);
+  assert.match(joined, /\*/); // playable marker
   assert.ok(/Deck|deck/i.test(joined));
   assert.ok(/Market|market/i.test(joined));
   assert.ok(/5S|Discard/i.test(joined));
   assert.ok(joined.includes('BotB'));
 
+  // Unicode suits default (noColor only, ascii false)
   const uni = renderRollingJokers({ game: g, legal: g.legal }, { cols: 100, rows: 30 }).replace(/\u001b\[[0-9;]*m/g, '');
   assert.ok(uni.includes('♠') || uni.includes('♥'), 'unicode suit glyph when not ascii');
 
+  // Cursor movement changes output
   const outCur = renderRollingJokers({ game: g, legal: g.legal, cardCursor: 1 }, { cols: 100, rows: 30, ascii: true, noColor: true });
   assert.notEqual(out, outCur, 'cardCursor changes selection render');
 
+  // Pending defend banner + countdown
   const pGame = sampleGame({ pending: { actor: 1, steps: [{ c: 1, i: 0, from: 3, to: 5 }], card: { rank: 5, suit: 0 }, until: Date.now() + 12000, canDefend: true } });
   const pOut = renderRollingJokers({ game: pGame, legal: [], cardCursor: 0, now: Date.now() }, { cols: 100, rows: 30, ascii: true, noColor: true });
   assert.match(pOut, /DEFEND|Defend|defend/);
@@ -167,26 +171,31 @@ test('createRollingJokersScreen controller: cursor arrows, Enter play, d draw, p
   const scr = createRollingJokersScreen({ requestRender() {}, getSize: () => ({ cols: 100, rows: 30 }), goLobby: async () => { wentLobby += 1; } }, { client: fakeClient, gameId: g.id });
   await scr.open(g.id);
 
+  // Move cursor right -> index 1; find a legal move for card 1 and press Enter
   await scr.handleKey({ type: 'key', name: 'right' });
   assert.equal(scr.state.cardCursor, 1);
   await scr.handleKey({ type: 'key', name: 'enter' });
   assert.ok(calls.moves.length >= 1, 'Enter triggered play');
   assert.ok(g.legal.some(m => m.id === calls.moves[0]));
 
+  // Draw deck
   await scr.handleKey({ type: 'key', name: 'char', ch: 'd' });
   assert.deepEqual(calls.draws, [-1]);
 
+  // Discard when no legal
   const savedLegal = g.legal;
   g.legal = [];
   await scr.handleKey({ type: 'key', name: 'char', ch: 'p' });
   assert.equal(calls.discards.length, 1);
   g.legal = savedLegal;
 
+  // Defend when pending.canDefend
   g.pending = { actor: 1, steps: [], card: { rank: 4, suit: 0 }, until: Date.now() + 10000, canDefend: true };
   await scr.handleKey({ type: 'key', name: 'char', ch: 'f' });
   assert.equal(calls.defends.length, 1);
   g.pending = null;
 
+  // Chat
   await scr.handleKey({ type: 'key', name: 'char', ch: 'c' });
   assert.equal(scr.state.composing, true);
   for (const ch of 'rj go') await scr.handleKey({ type: 'key', name: 'char', ch });

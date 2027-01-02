@@ -1,4 +1,6 @@
 'use strict';
+// Offline unit tests for Part 3A Bank view + Part 3B lobby buy-in create/join + line create variants.
+// Zero sockets (injected fake transports/backends only).
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -54,7 +56,7 @@ test('bank view render: transfer_account_hold fixture shows unlockAt + verbatim 
     bankBalance: bank.balance,
     transactions: bank.transactions,
     transferConfirm: {
-      targetKey: 'human:369_playertty0000000_9d34527f636efde7',
+      targetKey: 'human:369_kimittyb005f5aa2_9d34527f636efde7',
       recipientName: 'TTY Social Staging B',
       amount: 10,
       currency: 'credits',
@@ -137,7 +139,7 @@ test('bank screen controller: POST /transfer ONLY on y, n sends 0; shop already-
   assert.equal(scr.state.people.length, 1);
   await scr.handleKey({ name: 'enter' });
   for (const ch of '25') await scr.handleKey({ name: 'char', ch });
-  await scr.handleKey({ name: 'enter' });
+  await scr.handleKey({ name: 'enter' }); // preview only
   assert.ok(scr.state.transferConfirm, 'confirm screen shown after preview');
   assert.equal(posts.filter(p => p.path === '/api/poker/bank/transfer').length, 0, '0 /transfer POSTs before confirm');
   await scr.handleKey({ name: 'char', ch: 'n' });
@@ -148,13 +150,14 @@ test('bank screen controller: POST /transfer ONLY on y, n sends 0; shop already-
   await scr.handleKey({ name: 'char', ch: '1' });
   await scr.handleKey({ name: 'char', ch: '0' });
   await scr.handleKey({ name: 'enter' });
-  await scr.handleKey({ name: 'char', ch: 'y' });
+  await scr.handleKey({ name: 'char', ch: 'y' }); // confirm -> 1 POST, 409 surfaced verbatim
   const tPosts = posts.filter(p => p.path === '/api/poker/bank/transfer');
   assert.equal(tPosts.length, 1, 'y sent exactly 1 /transfer POST');
   assert.equal(tPosts[0].body.amount, 10);
   assert.match(scr.state.statusLine, /status=409 error=transfer_account_hold/);
   assert.match(scr.state.statusLine, /Player-to-player transfers unlock in 14 days \(recipient account\)\./);
 
+  // Shop already-owned item: y -> 0 purchase POSTs
   await scr.handleKey({ name: 'char', ch: '3' });
   await new Promise(r => setTimeout(r, 20));
   assert.equal(scr.state.items.length, 1);
@@ -221,12 +224,14 @@ test('lobby TUI keys: B opens Bank, b practice cube, f/F fixed buy-in create, bu
   await scr.handleKey({ name: 'enter' });
   assert.deepEqual(calls.newGame[2], { k: 'backgammon', o: { mode: 'fixed', buyIn: 25, cube: true } });
 
+  // Practice/free join unchanged (no confirm dialog).
   scr.state.waitingTables = [{ key: 'backgammon:free-1', id: 'backgammon:free-1', title: 'Practice', buyIn: 0, practice: true, freePlay: true, mine: false }];
   await scr.handleKey({ name: 'enter' });
   assert.equal(calls.openGame.length, 1);
   assert.equal(calls.openGame[0].id, 'free-1');
   assert.equal(scr.state.joinConfirm, null);
 
+  // Buy-in waiting table Enter -> confirm dialog with amount + balance before/after, 0 join POSTs until y.
   scr.state.waitingTables = [{ key: 'backgammon:tbl-buyin-5', id: 'backgammon:tbl-buyin-5', title: 'Fixed table', buyIn: 5, practice: false, freePlay: false, mine: false }];
   await scr.handleKey({ name: 'enter' });
   assert.ok(scr.state.joinConfirm, 'buy-in Enter opens confirm dialog');
@@ -239,10 +244,12 @@ test('lobby TUI keys: B opens Bank, b practice cube, f/F fixed buy-in create, bu
   assert.match(dlgOut, /Buy-in \/ join amount: 5/);
   assert.match(dlgOut, /before: 24001 \| after: 23996/);
 
+  // n cancels with 0 join POSTs.
   await scr.handleKey({ name: 'char', ch: 'n' });
   assert.equal(scr.state.joinConfirm, null);
   assert.equal(calls.joins.length, 0);
 
+  // Re-open and press y -> exactly 1 join with confirmBuyIn + confirmCube echo.
   await scr.handleKey({ name: 'enter' });
   await scr.handleKey({ name: 'char', ch: 'y' });
   assert.equal(calls.joins.length, 1);

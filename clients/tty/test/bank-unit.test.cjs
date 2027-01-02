@@ -1,4 +1,6 @@
 'use strict';
+// BUILD RUN 9 Part 1 — bank-core pure parsers/builders + BankClient offline unit tests.
+// Zero sockets, zero files, zero live/staging network I/O (injected fake transport only).
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -61,12 +63,12 @@ test('normalizeBankFull preserves all server fields + extra keys and normalizes 
   assert.equal(b.transactions[0].status, 'completed');
   assert.equal(b.transactions[0].note, 'hi');
   assert.equal(b.transactions[2].amount, 0);
-
+  // Inputs are not mutated
   assert.equal(raw.transactions[2].amount, null);
 
   assert.equal(normalizeBankFull(null), null);
   assert.equal(normalizeBankFull({}), null);
-  assert.equal(normalizeBankFull({ currency: 'credits', balance: 10 }), null);
+  assert.equal(normalizeBankFull({ currency: 'credits', balance: 10 }), null); // missing transactions array
   assert.equal(normalizeBankFull({ currency: '', balance: 10, transactions: [] }), null);
   assert.equal(isValidBankFull([]), false);
   assert.equal(normalizeBankTransaction(null), null);
@@ -100,7 +102,7 @@ test('describeBankTransaction / formatBankTxLine mirror web bank.js labels and d
 });
 
 test('pokerTargetKeyForNetworkId matches server pokerStatsKey slug rules', () => {
-  assert.equal(pokerTargetKeyForNetworkId('369_playertty0000000_9d34527f636efde7'), 'human:369_playertty0000000_9d34527f636efde7');
+  assert.equal(pokerTargetKeyForNetworkId('369_kimittyb005f5aa2_9d34527f636efde7'), 'human:369_kimittyb005f5aa2_9d34527f636efde7');
   assert.equal(pokerTargetKeyForNetworkId('  Abc DEF!  '), 'human:abc_def');
   assert.equal(pokerTargetKeyForNetworkId(''), null);
   assert.equal(pokerTargetKeyForNetworkId(null), null);
@@ -226,6 +228,8 @@ test('parseLoginReward handles active claim, idempotent repeat, inactive program
   assert.equal(err.message, 'Rewards unavailable. Please retry.');
 });
 
+// ---------------- Fake transport BankClient tests ----------------
+
 function makeFakeTransport(handlers = {}) {
   const calls = [];
   const state = {
@@ -275,8 +279,8 @@ function makeFakeTransport(handlers = {}) {
   return t;
 }
 
-test('BankClient staging-only guards reject live baseUrl or live transport', () => {
-  assert.throws(() => new BankClient({ baseUrl: 'https://369tables.app' }), /staging-only/);
+test('BankClient origin policy: live https needs allowLive, loopback allowed, remote http refused', () => {
+  assert.throws(() => new BankClient({ baseUrl: 'https://369tables.app' }), /origin policy/);
   assert.throws(() => new BankClient({ transport: { baseUrl: 'https://369tables.app' } }), /transport guard/);
   const c = new BankClient({ transport: makeFakeTransport() });
   assert.equal(c.baseUrl, STAGING_ORIGIN);
@@ -337,6 +341,7 @@ test('BankClient transfer: local reject 0 POSTs; single POST exact body; 409 hol
   assert.equal(bad.postsSent, 0);
   assert.equal(tLocal.calls.filter(c => c.method === 'POST').length, 0);
 
+  // 409 hold refusal: exactly 1 POST, no bank refresh mutation, exact error + unlockAtIso
   const tHold = makeFakeTransport({
     post: (p) => {
       if (p === '/api/poker/bank/transfer') return resObj(409, { ok: false, error: 'transfer_account_hold', message: 'Player-to-player transfers unlock in 14 days (recipient account).', unlockAt: 1799903289520 });
@@ -355,6 +360,7 @@ test('BankClient transfer: local reject 0 POSTs; single POST exact body; 409 hol
   assert.equal(transferPostsH.length, 1, '409 must NOT be retried');
   assert.deepEqual(transferPostsH[0].body, { targetKey: 'human:369_target_1', amount: 10, requestId: 'hold_req_123456' });
 
+  // Network ambiguity -> caller explicit retry with SAME requestId -> server dedupes (duplicate:true)
   const seenReq = new Map();
   let shouldDropResponse = true;
   const tIdem = makeFakeTransport({
@@ -392,7 +398,7 @@ test('BankClient transfer: local reject 0 POSTs; single POST exact body; 409 hol
 });
 
 test('BankClient purchaseInventoryItem & buyCheapestCosmetic: guards, exact POST, balance/inventory delta, verbatim server errors, no retry', async () => {
-
+  // Owned skip -> 0 POST
   const tOwned = makeFakeTransport();
   tOwned.state.inventory.items[0].access = 'owned';
   tOwned.state.inventory.items[0].available = true;
@@ -404,6 +410,7 @@ test('BankClient purchaseInventoryItem & buyCheapestCosmetic: guards, exact POST
   assert.equal(ro.postsSent, 0);
   assert.equal(tOwned.calls.filter(c => c.method === 'POST').length, 0);
 
+  // Price mismatch -> 0 purchase POST
   const tPrice = makeFakeTransport();
   const bcPrice = new BankClient({ transport: tPrice });
   const rp = await bcPrice.purchaseInventoryItem({ id: 'm1', price: 999 });
@@ -412,11 +419,13 @@ test('BankClient purchaseInventoryItem & buyCheapestCosmetic: guards, exact POST
   assert.equal(rp.postsSent, 0);
   assert.equal(tPrice.calls.filter(c => c.path === '/api/369tables/inventory/purchase').length, 0);
 
+  // Free price-0 item -> local invalid_purchase_price 0 POST
   const rfree = await bcPrice.purchaseInventoryItem({ id: 'free-board', price: 0 });
   assert.equal(rfree.ok, false);
   assert.equal(rfree.error, 'invalid_purchase_price');
   assert.equal(rfree.postsSent, 0);
 
+  // Happy path buyCheapestCosmetic -> m1 at 1000, balance 25001 -> 24001, item owned, inventory bank updated
   const tOk = makeFakeTransport({
     post: (p, body, opts, st) => {
       if (p !== '/api/369tables/inventory/purchase') return null;
@@ -444,6 +453,7 @@ test('BankClient purchaseInventoryItem & buyCheapestCosmetic: guards, exact POST
   assert.deepEqual(tOk.calls.find(c => c.path === '/api/369tables/inventory/purchase').body, { id: 'm1', price: 1000 });
   assert.equal(bcOk.store.bankBalance, 24001);
 
+  // Verbatim server error strings on 400 / 409 without retry
   for (const [status, msg] of [[400, 'Not enough bank chips.'], [409, 'Price changed. Refresh the shop.']]) {
     const tErr = makeFakeTransport({
       post: (p) => p === '/api/369tables/inventory/purchase' ? resObj(status, { error: msg }) : null,
