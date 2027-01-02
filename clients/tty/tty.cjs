@@ -155,10 +155,10 @@ function formatHelp(server, serverSource, extra = {}) {
     '  backgammon create [cube [bot]|cube-off|off|bot] | open <id> | bg [show] | roll | move <index|from/to>',
     '  cube preview | offer [confirm|<quoteKey>] | accept | decline | approve | withdraw (bg cube ... too)',
     '  chess create [w|b] | chess open <id> | chess [show] | chess move <e2e4|first> | move <e2e4>',
-    '  stratego (strat) create [h2h] | open <id> | show [id] | setup [id] | ready [id] | move <e2e4|from to|first> [id] | draw [id] | decline [id] (staging only)',
-    '  solitaire (sol) create <draw1|draw3|1|3> [capacity 2] | open [id] | show [id] | draw [id] | move <waste-f1|t3-t5|first> [id] | finish [id] (staging only)',
-    '  chess-multi (multi) create [3|4] [botsN] | open [id] | show | move <e2e4> | resign [id] (staging only)',
-    '  blackjack (bj) create [name] | open [id] | tables | join <seat> | buyin <n> | bet <n> | deal | hit | stand | double | split | chat <text> | leave | close (staging only)',
+    '  stratego (strat) create [h2h] | open <id> | show [id] | setup [id] | ready [id] | move <e2e4|from to|first> [id] | draw [id] | decline [id] (local server only)',
+    '  solitaire (sol) create <draw1|draw3|1|3> [capacity 2] | open [id] | show [id] | draw [id] | move <waste-f1|t3-t5|first> [id] | finish [id] (local server only)',
+    '  chess-multi (multi) create [3|4] [botsN] | open [id] | show | move <e2e4> | resign [id] (local server only)',
+    '  blackjack (bj) create [name] | open [id] | tables | join <seat> | buyin <n> | bet <n> | deal | hit | stand | double | split | chat <text> | leave | close (local server only)',
     '  chat [text]   dm [<networkId> | send <networkId> <text>]   cleanup [backgammon|chess] [gameId]',
     '  theme [name]  login <username> <password>   logout (revoke)   quit (keep session)',
     '',
@@ -172,7 +172,7 @@ function renderHelpFrame({ topic = 'general', cols = 80, rows = 24, ascii = fals
   const lines = [];
   lines.push(...screenHeader('Help - ' + String(topic || 'general'), ascii ? '' : '', o, p));
   const body = [
-    `Server: ${serverUrl} (staging features on ${STAGING_ORIGIN})`,
+    `Server: ${serverUrl} (local server features on ${STAGING_ORIGIN})`,
     '',
     'Session & global keys:',
     '  Boot restores saved cookie via GET /session ONLY (never automatic /login).',
@@ -184,10 +184,10 @@ function renderHelpFrame({ topic = 'general', cols = 80, rows = 24, ascii = fals
     'Lobby:',
     '  Arrows / k (or Down) : move cursor (j = Rolling Jokers)   Left/Right/Tab: pane   Enter: open',
     '  Enter on buy-in BG table: confirm dialog (amount, balance before/after) -> y joins / n cancels',
-    '  r: refresh   b: practice cube BG   B: Bank view (staging)   f: fixed buyIn 1 cube BG   F: fixed buy-in typed',
-    '  c: new free Chess vs bot   g: Aggravation   j: Rolling Jokers   D: Dominoes   s: Stratego (staging)   o: Solitaire (staging)   M: Chess-Multi   x: Blackjack (staging)   p: Players   d/m: DMs   q: quit',
+    '  r: refresh   b: practice cube BG   B: Bank view (local server)   f: fixed buyIn 1 cube BG   F: fixed buy-in typed',
+    '  c: new free Chess vs bot   g: Aggravation   j: Rolling Jokers   D: Dominoes   s: Stratego (local server)   o: Solitaire (local server)   M: Chess-Multi   x: Blackjack (local server)   p: Players   d/m: DMs   q: quit',
     '',
-    'Stratego screen (staging only, lobby s or line stratego):',
+    'Stratego screen (local server only, lobby s or line stratego):',
     '  Setup: own preset deployment rows (DEFAULT_ARMY, manual placement not implemented); u = autoSetupAndReady preset',
     '  Active: Arrows cursor Enter select/move ( ) quiet * * attack; m or : type e2e4 or from/to indices (e.g. 60 70)',
     '  d: draw offer / accept (core draw)   x: decline draw (core declineDraw)   R: resign (y confirm / n or Esc cancel)',
@@ -198,19 +198,19 @@ function renderHelpFrame({ topic = 'general', cols = 80, rows = 24, ascii = fals
     '  Enter: play selected legal (index, end)   d: draw from boneyard (0 legal, pool>0)   p: pass (0 legal, pool=0)',
     '  J: join free waiting practice   r: refresh   c: chat (120 max, Enter sends, Esc cancels)   Esc: lobby',
     '',
-    'Solitaire screen (staging, lobby o or line solitaire):',
+    'Solitaire screen (local server only, lobby o or line solitaire):',
     '  Arrows/hjkl move cursor (zone pile + card index), Tab/w row jump, 1-7 jump column, w waste; d draw/recycle',
     '  Enter on face-up card/waste selects source stack; Enter on marked target moves (* tableau, + foundation, > cursor, = selected)',
     '  Backspace/x cancels selection   m or : typed move (waste-f1, t3-t5, t3.2-t5, f1-t3, first)   f finish (y/n confirm)',
     '  c chat (table chat registered for solitaire; 120 max)   r refresh   Esc: lobby',
     '',
-    'Blackjack screen (staging only, lobby x or line blackjack/bj):',
+    'Blackjack screen (local server only, lobby x or line blackjack/bj):',
     '  b bet (even 2+, default 2)   d deal   h hit   s stand   l double (label double)   p split   y buyin (default 100)   t chat (<=400 op chat)',
     '  x leave with y/n confirm (only y POSTs leave)   j join open seat   C close table (y/n)   Tab focus own hand   r refresh   q quit',
     '  Esc: cancels input/confirm first, else detaches to lobby WITHOUT leaving seat (leave is never automatic).',
     '  Lobby x: create + auto join seat 0 + auto buy-in 100 chips to rack (visible amounts), bet prompt prefilled 2; then b Enter, d deal.',
     '',
-    'Chess-Multi screen (staging only, lobby M or line multi):',
+    'Chess-Multi screen (local server only, lobby M or line multi):',
     '  Absolute 14x14 board (files a-n, ranks 1-14); map=false cells blank, playable empty dot, 3-char cells (2-char compact)',
     '  Color = tag 0..3 + ANSI per color + case/parity (even UPPER/outline, odd lower/solid); legend maps tag -> player name',
     '  Arrows cursor, Enter select/move ( [] cursor, rev or {} sel, ( ) quiet target, * capture * from core legalNow )',
@@ -218,7 +218,7 @@ function renderHelpFrame({ topic = 'general', cols = 80, rows = 24, ascii = fals
     '  Promotion prompt on core isPawnPromotion: q/r/b/n + Enter or bare Enter = default q (core computes confirmPromotion)',
     '  Tab or / chat (120 max via handle chat)   r refresh   R resign (y/n)   X cancel waiting (y/n)   q quit   Esc: lobby',
     '',
-    'Bank screen (staging, B from lobby):',
+    'Bank screen (local server only, B from lobby):',
     '  1: balance/lifetime fields + bank.transactions   2/t: Transfer   3/s: Shop   j/k: move   r: refresh',
     '  Transfer: select recipient -> type amount -> Enter previews eligibility -> y sends single POST / n cancels',
     '  Shop: select item -> Enter -> confirm price & balance after -> y buys (already-owned never re-POSTs)',
@@ -525,7 +525,7 @@ function createAppController(opts = {}) {
   async function openStrategoScreenFor(client, gameId, options = {}) {
     if (state.closed) return { ok: false, error: 'app_closed' };
     if (!backend.isStaging) {
-      const msg = 'Stratego TTY screen is staging-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
+      const msg = 'Stratego TTY screen is local-server-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
       const lobby = screens.lobby;
       if (lobby) { lobby.state.statusLine = msg; requestRender(); }
       return { ok: false, error: 'stratego_staging_only', message: msg, postsSent: 0 };
@@ -571,7 +571,7 @@ function createAppController(opts = {}) {
   async function openSolitaireScreenFor(client, gameId, options = {}) {
     if (state.closed) return { ok: false, error: 'app_closed' };
     if (!backend.isStaging) {
-      const msg = 'Solitaire TTY screen is staging-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
+      const msg = 'Solitaire TTY screen is local-server-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
       const lobby = screens.lobby;
       if (lobby) { lobby.state.statusLine = msg; requestRender(); }
       return { ok: false, error: 'solitaire_staging_only', message: msg, postsSent: 0 };
@@ -612,7 +612,7 @@ function createAppController(opts = {}) {
     const opts = options || {};
     if (state.closed) return { ok: false, error: 'app_closed', postsSent: 0 };
     if (!backend.isStaging) {
-      const msg = 'Blackjack TTY screen is staging-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
+      const msg = 'Blackjack TTY screen is local-server-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
       const lobby = screens.lobby;
       if (lobby) { lobby.state.statusLine = msg; requestRender(); }
       return { ok: false, error: 'blackjack_staging_only', message: msg, postsSent: 0 };
@@ -662,7 +662,7 @@ function createAppController(opts = {}) {
     const opts = options || {};
     if (state.closed) return { ok: false, error: 'app_closed', postsSent: 0 };
     if (!backend.isStaging) {
-      const msg = 'Chess-Multi TTY screen is staging-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
+      const msg = 'Chess-Multi TTY screen is local-server-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
       const lobby = screens.lobby;
       if (lobby) { lobby.state.statusLine = msg; requestRender(); }
       return { ok: false, error: 'chess_multi_staging_only', message: msg, postsSent: 0 };
@@ -754,7 +754,7 @@ function createAppController(opts = {}) {
     const opts = (options && typeof options === 'object') ? options : {};
     if (kind === 'blackjack') {
       if (!backend.isStaging) {
-        const msg = 'Blackjack TTY is staging-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
+        const msg = 'Blackjack TTY is local-server-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
         const lobby = screens.lobby;
         if (lobby) { lobby.state.statusLine = msg; requestRender(); }
         return { ok: false, error: 'blackjack_staging_only', message: msg, postsSent: 0 };
@@ -787,7 +787,7 @@ function createAppController(opts = {}) {
     }
     if (kind === 'chess-multi') {
       if (!backend.isStaging) {
-        const msg = 'Chess-Multi TTY is staging-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
+        const msg = 'Chess-Multi TTY is local-server-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
         const lobby = screens.lobby;
         if (lobby) { lobby.state.statusLine = msg; requestRender(); }
         return { ok: false, error: 'chess_multi_staging_only', message: msg, postsSent: 0 };
@@ -815,7 +815,7 @@ function createAppController(opts = {}) {
     }
     if (kind === 'solitaire') {
       if (!backend.isStaging) {
-        const msg = 'Solitaire TTY is staging-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
+        const msg = 'Solitaire TTY is local-server-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
         const lobby = screens.lobby;
         if (lobby) { lobby.state.statusLine = msg; requestRender(); }
         return { ok: false, error: 'solitaire_staging_only', message: msg, postsSent: 0 };
@@ -845,7 +845,7 @@ function createAppController(opts = {}) {
     }
     if (kind === 'stratego') {
       if (!backend.isStaging) {
-        const msg = 'Stratego TTY is staging-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
+        const msg = 'Stratego TTY is local-server-only (http://127.0.0.1:3701); current server is ' + backend.baseUrl + ' (0 POSTs sent).';
         const lobby = screens.lobby;
         if (lobby) { lobby.state.statusLine = msg; requestRender(); }
         return { ok: false, error: 'stratego_staging_only', message: msg, postsSent: 0 };
@@ -1523,9 +1523,9 @@ async function runLineMode(opts = {}) {
           '  aggravation create [bots N|h2h] [capacity] [folk-art] | aggravation open <id> | aggravation show [id] | aggravation roll [id] | aggravation move <legalId|first> [id]',
           '  rj create [bots N|h2h] [capacity] [partners] | rj open <id> | rj show [id] | rj draw <deck|-1|0..3> [id] | rj play <legalId|first> [id] | rj discard <cardIdx> [id] | rj defend [source] [id]',
           '  dominoes (dom) create [draw|chickenfoot|mexican] [bots N|h2h] [capacity N] [rounds 1|10] | open [id] | show [id] | play <index|first> [end] [id] | draw [id] | pass [id]',
-          '  stratego (strat) create [h2h] | open <id> | show [id] | setup [id] | ready [id] | move <e2e4|from to|first> [id] | draw [id] | decline [id] (staging only)',
+          '  stratego (strat) create [h2h] | open <id> | show [id] | setup [id] | ready [id] | move <e2e4|from to|first> [id] | draw [id] | decline [id] (local server only)',
           '  solitaire (sol) create <draw1|draw3|1|3> [capacity 2] | open [id] | show [id] | draw [id] | move <waste-f1|t3-t5|first> [id] | finish [id]',
-          '  multi (chess-multi) create [3|4] [botsN] | open [id] | show [id] | move <e2e4> | resign [id] (staging only)',
+          '  multi (chess-multi) create [3|4] [botsN] | open [id] | show [id] | move <e2e4> | resign [id] (local server only)',
           '  blackjack (bj) create [name] | open [id] | tables | join <seat> | buyin <n> | bet <n> | deal | hit | stand | double | split | chat <text> | leave | close',
           '  dm [networkId | send <networkId> <text>], login <user> <pass> (explicit only), logout (revoke), quit (keep session)',
         ]) line(l);
